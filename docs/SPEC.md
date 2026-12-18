@@ -68,13 +68,24 @@ collecting ──→ ranking ──→ drawing ──→ revealed
 ```
 
 單向不可回退，`revealed` 後完全鎖死。階段檢查一律在伺服器端執行。
-進入 `ranking` 前管理員必須先執行 `commit-seed`（§8）。
 
-| 階段 | 允許寫入 |
-|---|---|
-| `collecting` | `POST /api/gift` |
-| `ranking` | `POST /api/prefs` |
-| `drawing` / `revealed` | 無（管理端點除外） |
+| 階段 | 允許寫入 | 誰推進到下一階段 |
+|---|---|---|
+| `collecting` | `POST /api/gift` | 管理員 `POST /api/admin/phase` |
+| `ranking` | `POST /api/prefs` | 管理員 `POST /api/admin/draw` |
+| `drawing` | 無（管理端點除外） | 管理員 `POST /api/admin/reveal` |
+| `revealed` | 無 | — |
+
+**每一步都由管理員按，不自動推進。** 理由：若全員填完就自動開放，最後一個人按下送出的瞬間
+全部描述就凍結，而總會有人突然想改。由管理員在現場看大家都好了才開放，
+順便多一道把關（例如有人描述寫得太容易被認出，可以先請他改）。
+
+前端輪詢到 `11/11` 但階段仍是 `collecting` 時，顯示「大家都填完了，等管理員開放排序」；
+管理員控台同步顯示「可以開放排序」。
+
+`collecting -> ranking` 的前置是已有 seed（§8）。管理員若沒提早執行 `commit-seed`，
+伺服器會在推進的**同一個 transaction** 內自動補上 —— 少一顆非按不可的按鈕，
+而且 seed 必定產生在「所有志願序都還不存在」的時點，commit–reveal 的性質不受影響。
 
 ---
 
@@ -83,11 +94,27 @@ collecting ──→ ranking ──→ drawing ──→ revealed
 **不做身分驗證**：進站後從名單點選自己是誰，存 `localStorage`。沒有密碼或 token。
 參加者彼此認識，加一層 PIN 只會製造「忘記密碼」的摩擦。接受「可冒名提交」，但用資料設計讓冒名得不到有價值的資訊。
 
+### 身分可隨時切換（代操情境）
+
+參加者中有長輩，實際上會由別人拿自己的手機代為操作。因此**切換身分不是例外路徑，是常態功能**：
+header 常駐一顆 `你是 阿德 ▾`，點開列出全部名單、勾出目前身分，並在每個名字旁標示「已填／未填」，
+幫忙的人一眼看得出還要幫誰。另記住本機第一次選的身分，幫完可一鍵切回自己。
+
+連帶要求：**所有本機快取都要依 `personId` 分開存**。一支手機服務多個人，
+快取若只有一格，幫阿公填完切回自己就會看到阿公的內容。
+
+| key | 內容 |
+|---|---|
+| `personId` | 目前身分 |
+| `homePersonId` | 本機第一次選的身分（「切回自己」用） |
+| `lastGift:<personId>` | 該身分上次提交的描述 |
+| `rankDraft:<personId>` | 該身分尚未送出的志願序草稿 |
+
 | 資料 | 公開 API | 機制 |
 |---|---|---|
 | 禮物描述清單 | ✅ | 剝除 `owner_id`，每次請求重新打亂順序 |
 | 禮物 → 主人 | ❌ | `owner_id` 在 reveal 前絕不離開伺服器 |
-| 自己上次提交的描述 | ❌ | 伺服器不回傳，只從 `localStorage` 讀並顯示在頁面下方 |
+| 自己上次提交的描述 | ❌ | 伺服器不回傳，只從 `localStorage['lastGift:<personId>']` 讀並顯示在頁面下方 |
 | 誰已提交 | ✅ | 只回傳名字與時間，不含內容 |
 | 任何人的志願序 | ❌ | 僅管理端點可讀；reveal 後全部公開供驗算 |
 | 分配結果 | 僅 `revealed` 後 | |
@@ -100,6 +127,7 @@ collecting ──→ ranking ──→ drawing ──→ revealed
 | 風險 | 緩解 |
 |---|---|
 | 冒名提交／覆蓋他人資料 | 記錄 `updated_at`，進度頁顯示每人最後提交時間，異常看得出來 |
+| 代操者看到被代操者的描述 | 無法緩解，也不需要 —— 他就是幫忙打字的人。但那份描述會留在**他的**手機快取裡（`lastGift:p10`），切換身分後看得到。接受 |
 | 管理員挑結果 | commit–reveal 種子（§8） |
 | 謊報偏好得利 | 偏好對象是匿名描述，無從判斷怎麼謊報才有利 |
 | 管理員 secret 外洩 | 只存於 Worker env 與管理員手機，不進版控 |
@@ -116,10 +144,28 @@ collecting ──→ ranking ──→ drawing ──→ revealed
 |---|---|
 | `GET /api/bootstrap` | `{ phase, roster, rankDepth, seedCommit }` |
 | `GET /api/gifts` | `[{ giftId, descr }]`，**不含 ownerId**，每次請求重新 shuffle。**`collecting` 階段回 403**，`revealed` 後額外附 `ownerName` |
-| `POST /api/gift` | `{ personId, descr }`，依 `personId` upsert（不換 `gift_id`）。僅 `collecting`。`descr` 1–60 字、單行 |
+| `POST /api/gift` | `{ personId, descr }`，依 `personId` upsert（不換 `gift_id`）。僅 `collecting`。`descr` 1–60 字、單行。全員填完也**不會**自動推進階段（§2） |
 | `POST /api/prefs` | `{ personId, ranking: [giftId] }`，依 `personId` upsert。僅 `ranking`。長度 ≤ `RANK_DEPTH`、不得重複、元素須存在。**允許空陣列**、**允許含自己的禮物**（分配時忽略） |
-| `GET /api/status` | `{ phase, total, giftsDone: [{name, updatedAt}], prefsDone, giftsPending, prefsPending }` |
+| `GET /api/status` | 輪詢端點，見下 |
 | `GET /api/result` | `revealed` 前回 403 |
+
+`POST /api/prefs` 同時是「我排好了」。留空是合法答案，所以**沒有紀錄分不出「還沒排」與「想留空」** ——
+前端即使志願序是空的也必須送出一次（空陣列），伺服器才會建立該筆紀錄、進度才算得出 9/11。
+送出後仍可重複覆蓋，不鎖定。
+
+`GET /api/status` 是全站的輪詢端點（每 3 秒），同時餵三個地方：階段切換偵測、「還沒填：誰」、身分切換選單的已填標記。
+刻意與 `/api/bootstrap` 分開 —— 後者含 `roster`，太肥不適合輪詢。
+
+```jsonc
+{
+  "phase": "collecting",
+  "total": 11,
+  "gifts": [{ "personId": "p01", "name": "小明", "done": true, "updatedAt": 1766... }],
+  "prefs": [{ "personId": "p01", "name": "小明", "done": false, "updatedAt": null }]
+}
+```
+
+只有 `done` 與 `updatedAt`，**絕不含任何描述內容或志願序內容**。
 
 `GET /api/gifts` 在 `collecting` 回 403 的理由：該階段 `/api/status` 看得到「誰剛剛交了」，
 若同時能讀清單，比對前後差異就能把新出現的描述對上那個人。描述只在 `ranking` 之後才需要被看到。
@@ -158,8 +204,8 @@ collecting ──→ ranking ──→ drawing ──→ revealed
 
 | 端點 | 作用 |
 |---|---|
-| `POST /api/admin/commit-seed` | 產生 seed，公開 `sha256(seed)`。僅 `collecting`，只能執行一次（第二次回 409） |
-| `POST /api/admin/phase` | **只處理 `collecting -> ranking`**。前置：已 commit-seed、全員都填了描述（否則 409 並列出缺誰） |
+| `POST /api/admin/commit-seed` | 提早產生 seed 並公開 `sha256(seed)`。僅 `collecting`，只能執行一次（第二次回 409）。**選用** —— 不呼叫的話 `/phase` 會自動補上 |
+| `POST /api/admin/phase` | 推進 `collecting -> ranking`。前置：全員都填了描述（否則 409 並列出缺誰）。若還沒有 seed，在同一個 transaction 內一併產生 |
 | `GET /api/admin/prefs` | 讀取全部志願序 |
 | `POST /api/admin/draw` | `phase -> drawing` 後跑演算法寫入 `result`。**冪等**：已有結果則回傳既有結果，不重算。回傳的 preview 只有統計，**不含 assignment** |
 | `POST /api/admin/reveal` | `phase -> revealed`，公開 seed 與全部志願序 |
@@ -259,7 +305,7 @@ type AllocationResult = {
 }
 ```
 
-**`cycles`**：`assignment` 是排列，排列必然可分解成不相交的環。定義 `giveTo(p) = q`，其中 `assignment[q] === giftOf[p]`（「p 帶的禮物給了 q」），對其做環分解。因為禁止自配，**所有環長度必定 ≥ 2**。這是公布頁環狀圖的資料來源（§7）。
+**`cycles`**：`assignment` 是排列，排列必然可分解成不相交的環。定義 `giveTo(p) = q`，其中 `assignment[q] === giftOf[p]`（「p 帶的禮物給了 q」），對其做環分解。因為禁止自配，**所有環長度必定 ≥ 2**。這是公布頁傳遞鏈的資料來源（§7）。
 
 **`contested`**：被兩人以上排在第一志願的禮物。
 
@@ -280,12 +326,65 @@ type AllocationResult = {
 | `/result` | 公布結果 | `revealed` |
 | `/admin` | 管理控台 | 需 secret |
 
-選完身分存 `localStorage.personId`，之後依 `phase` 自動導向。Header 常駐顯示「你是：阿德」+ 切換。
+選完身分存 `localStorage.personId`，之後依 `phase` 自動導向。
+Header 常駐 `你是 阿德 ▾`，點開即身分切換選單（§3，代操長輩用，列出全員與已填標記）。
+
+**階段切換一律是「冒出按鈕」，不自動換頁。** 全站每 3 秒輪詢 `GET /api/status`，
+`phase` 一變就在畫面上顯示 `可以開始挑禮物了 →` 之類的按鈕，由使用者自己按。
+不自動跳轉的理由：有人可能正在重寫描述，換頁會把輸入丟掉。
+
+### 6.0 視覺設計
+
+手繪聖誕邀請卡調性：平塗插圖、略不規則的輪廓、簡潔不擁擠。可愛但不幼稚。
+
+```
+背景   #EAC247   奶油黃
+卡面   #FFF9E9   奶油白
+文字   #2C5236   森林綠
+強調   #B83A2C   磚紅（主要動作）
+框線   #1E2240   深藍紫（取自插圖的四肢線條）
+徽章   #E09A2B   芥末黃（取自插圖）
+```
+
+對比度（WCAG AA 內文需 4.5）：綠字／黃底 5.20、綠字／奶油卡 8.44、奶油字／紅鈕 5.43、紅字／奶油卡 5.43，**全數達標**。
+但奶油卡／黃底只有 1.62 —— **單靠底色分不出卡片邊界**，所以卡片一律帶 2px 綠框。這剛好就是手繪剪貼質感要的東西。
+
+- **卡片**：奶油白、圓角 20px、2px 綠框、`3px 3px 0 rgba(30,34,64,.25)` 無模糊實心投影
+- **按鈕**：磚紅填滿 + 奶油字，同框同影；按下時投影收合 + `translate(2px,2px)`
+- **分隔線**：中央置入槲寄生小圖，不用純線
+- **點擊目標** ≥ 48px
+- **字型**：標題 jf open 粉圓（SIL OFL 圓體），內文 Noto Sans TC
+- **動畫**：翻牌 + 彩帶；`prefers-reduced-motion` 時全部降級為淡入
+
+插圖素材（去背 PNG，直接疊在黃底上）：
+
+| 素材 | 內容 | 位置 |
+|---|---|---|
+| `hero` | 雪人、糖果杖、聖誕老人、精靈、馴鹿、聖誕樹 | `/` 頂部滿版橫帶 |
+| `present` | 紅禮物盒角色 | `/gift` 標題旁、`/result` 翻牌背面 |
+| `elf` | 倒立精靈 | `/wait` |
+| `ornament` | 奔跑的條紋吊飾 | `/rank` 標題旁 |
+| `mistletoe` | 槲寄生 | 分隔線飾件 |
+| `cheers` | 碰杯 | 頁尾 |
+
+插圖本身的綠是**橄欖綠**（#484800 / #787800，偏黃），與 UI 的森林綠不同色相。
+UI 維持森林綠（可讀性與一致性），橄欖綠只活在插圖內部 —— 兩者之間永遠隔著奶油卡，不直接相鄰。
+
+邀請卡感只給 `/` 與 `/result`。`/gift`、`/rank` 是表單，裝飾壓到最低（標題旁一個小角色就好），
+共用同一套色與字型但密度收緊 —— 否則 11 列重複點擊會被花邊淹掉。
 
 ### 6.1 填禮物描述
 
-單一輸入框（一行描述，1–60 字）+ 送出。下方顯示「我上次提交的內容」，**資料來自本機快取**（§3），UI 要註明清快取會消失是正常的。
+單一輸入框（一行描述，1–60 字）+ 送出。下方顯示「我上次提交的內容」，
+**資料來自本機快取 `lastGift:<personId>`**（§3），UI 要註明清快取會消失是正常的。
 文案提示：描述要讓人判斷想不想要，但不要寫到被認出是你。
+
+進度區塊顯示 `還沒填：小寶、阿德`（來自 `GET /api/status`），**但看不到任何人的描述** ——
+`GET /api/gifts` 在 `collecting` 階段回 403。
+
+兩段式提示：
+輪詢到 `11/11` 但階段仍是 `collecting` → `大家都填完了，等管理員開放排序`（此時仍可改描述）；
+管理員開放後輪詢到 `phase === 'ranking'` → 冒出 `可以開始挑禮物了 →`。
 
 ### 6.2 排志願序
 
@@ -303,20 +402,38 @@ type AllocationResult = {
 
 沒想法可以留空或只排幾個，留空不會吃虧（由系統隨機分配）。
 清單中若有你自己的禮物，排了也不會分配給你。
+───────────────────────────────────
+         [ 完成排序 ]
+還沒排：小寶、阿德
 ```
 
 志願序滿 `RANK_DEPTH` 後 `[+]` 變灰。選填加強：可長按拖曳（`dnd-kit` long-press sensor）作為輔助，但 ↑↓ 必須永遠可用。
+
+**「完成排序」即使留空也必須按一次。** 留空是合法答案，沒有紀錄分不出「還沒排」與「想留空」（§4）。
+按鈕文案要讓留空的人也願意按：空的時候顯示 `完成（這次不排，交給系統）`。按完仍可回來改，不鎖定。
+
+未送出的內容存 `rankDraft:<personId>`，切換身分或關掉頁面都不會掉。
 
 **不強制填志願序**（即使只要求 1 個也不強制）。效率上沒有必要（§5.2 步驟 3），而且硬要人排滿會產生雜訊志願 —— 演算法分不出雜訊與真心，那個假的第 2 志願會真的去跟別人搶禮物，反而讓結果更不公平。用文案鼓勵即可。
 
 ### 6.3 等待頁
 
-`已交禮物描述 11/11 ✅ ／ 已交志願序 9/11 ／ 還沒交：小寶、阿德` + 重新整理按鈕。
-不做即時推播。
+`已交禮物描述 11/11 ✅ ／ 已交志願序 9/11 ／ 還沒交：小寶、阿德`。
+資料來自每 3 秒的 `GET /api/status` 輪詢，**不需要手動重新整理**；`phase` 變成 `revealed` 時冒出
+`🎁 結果出爐了，點開看看 →`（按鈕本身就是翻牌卡）。
 
 ### 6.4 管理控台
 
-secret 輸入（存 `sessionStorage`）、階段推進（含前置檢查與二次確認）、`commit-seed` + 顯示 hash、提交進度表（含 `updated_at`）、**執行抽選** → 預覽 `rankHistogram` / `worstRank` → **公布**、印出大字版結果。
+控台是整場活動的唯一遙控器 —— 三個階段轉換全在這裡按，每顆都要二次確認。
+
+| 區塊 | 內容 |
+|---|---|
+| 登入 | secret 輸入，存 `sessionStorage`（不是 `localStorage`） |
+| 進度表 | 每人的禮物／志願序狀態 + `updated_at`，全員齊了就把對應的推進鈕點亮 |
+| ① 開放排序 | `POST /phase`，前置檢查缺誰。按下去才凍結描述 |
+| ② 執行抽選 | `POST /draw` → 預覽 `rankHistogram` / `worstRank` / `sampling` / `optimalCount`，**不含 assignment** |
+| ③ 公布 | `POST /reveal` |
+| 選用 | `commit-seed` + 顯示 hash（想早點給大家截圖存證才按，不按 ① 會自動補） |
 
 ### 6.5 其他
 
@@ -343,22 +460,36 @@ PWA manifest + `theme-color`；入口 QR code（控台可產生）；深色模�
 
 **不顯示任何機率。** 「你有 83% 的機率拿到這份」這類數字現場沒人想聽解釋，徒增困惑。`optimalCount`（同樣好的分配共幾組）可以不放。
 
-**② 傳遞環狀圖**（資料來自 `cycles`）
-```
-第 1 圈（4 人）
- 阿德 ──→ 阿強 ──→ 羊駝 ──→ 水豚 ──┐
-  ↑                                  │
-  └──────────────────────────────────┘
+**② 傳遞鏈**（資料來自 `cycles`）
 
-第 2 圈（2 人）
- 柴柴 ⇄ 貓貓
+**垂直鏈，不畫環狀圖。** 手機是直向長螢幕，環狀 SVG 在 390px 寬只會擠成一團。
+
 ```
-`A ──→ B` 表示「A 帶的禮物給 B」。點箭頭展開禮物描述。長度 2 的環標示為「互換 ⇄」。
-實作：SVG 畫環；人數多時改水平鏈 + 回捲箭頭；手機寬度不足則 fallback 成直式列表。
+第 1 圈（7 人）
+   阿德
+    │ 給
+    ▼
+   阿強
+    │
+    ▼
+   小寶
+    ⋮
+   小芳
+    ╰──→ 回到 阿德
+
+第 2 圈（4 人）
+   大雄 ⇄ 小玉   ← 長度 2 的環標示為「互換」
+```
+
+`A ──→ B` 表示「A 帶的禮物給 B」。點節點展開禮物描述。
+最後一節用 `╰──→ 回到 阿德` 收尾，不畫回捲線。
 
 **③ 查詢對照表**
-按名字排序的完整列表 `阿德 ─給→ 阿強` + 搜尋框 + 大字模式。
+按名字排序的完整列表 `阿德 ─給→ 阿強`，11 列一眼看完。
 任何人都能在這裡查到「某某該拿誰的禮物」，解決現場沒帶手機的問題。
+
+**不做搜尋框**（11 列直接瀏覽就好），**也不做大字模式** ——
+代操情境已由身分切換（§3）涵蓋，長輩是由旁邊的人拿手機幫忙查，不是自己瞇著眼看。
 
 **④ 彩蛋**
 滿意度統計（`第1志願 8 人／第2志願 3 人／沒排到 0 人`）、搶禮物故事（`contested`）、**驗算按鈕**（展開 seed 與全部志願序，在瀏覽器內用同一支純函式重算並比對）。
@@ -367,9 +498,12 @@ PWA manifest + `theme-color`；入口 QR code（控台可產生）；深色模�
 
 ## 8. Commit–Reveal 種子
 
-1. 進入 `ranking` 前，管理員執行 `commit-seed`：伺服器產生 32 bytes 隨機 `seed`（不公開），公開 `sha256(seed)`。此端點只能執行一次。
+1. 進入 `ranking` 之前（含 `/phase` 的自動補產生）：伺服器產生 32 bytes 隨機 `seed`（不公開），公開 `sha256(seed)`。只會發生一次。
 2. `draw` 用這個 seed 跑演算法。
 3. `reveal` 公開 `seed` 本身。
+
+關鍵是**時點**不是誰按：seed 必定產生在「任何志願序都還不存在」的時候。
+所以管理員手動提早按 `commit-seed`，或讓 `/phase` 自動補，安全性等價。
 
 任何人都能驗證 `sha256(公開的 seed) === 一開始公布的 commit`，確認 seed 沒被換過。配合 §5.4 的純函式與公布頁的驗算按鈕，整條鏈路可獨立重現。
 
@@ -390,6 +524,10 @@ PWA manifest + `theme-color`；入口 QR code（控台可產生）；深色模�
 | 一人多份 / 沒帶 | v1 禁止（Person↔Gift 嚴格 1:1） |
 | 同名參加者 | 顯示名可重複，內部一律用 `personId` |
 | 清快取 / 換手機 | 重選身分即可，但「我上次提交的內容」會消失 |
+| 有人填完後想改描述 | 階段仍在 `collecting` 就能直接覆蓋 —— 推進由管理員按，不會因為別人填完就被鎖住（§2） |
+| 一支手機代操多人 | 身分切換 + 所有本機快取依 `personId` 分開存（§3） |
+| 代操時排到一半被切走 | `rankDraft:<personId>` 分開存，切回來草稿還在 |
+| 排序頁留空直接離開 | 不算「已排」。必須按一次「完成排序」才會建立紀錄（§4） |
 | 寫入競態 | upsert 與階段轉換用 D1 transaction + 條件式 UPDATE |
 | `revealed` 後想改 | 伺服器拒絕所有寫入 |
 
@@ -478,6 +616,10 @@ wrangler d1 migrations apply xmas-gift-exchange
 - 管理端點缺 secret / 錯 secret → 401
 - `commit-seed` 第二次呼叫 → 409
 - `draw` 重複呼叫冪等
+- **全員填完描述後階段仍是 `collecting`** —— 不得自動推進（§2）
+- 沒先 `commit-seed` 就按 `/phase` → seed 與 commit 被一併建立，且 `sha256(seed) === commit`
+- `POST /api/prefs` 送空陣列 → 建立紀錄、`/api/status` 的 `prefs[].done` 轉 true
+- `GET /api/status` 不含任何描述內容與志願序內容
 
 ### 手動
 
@@ -487,7 +629,7 @@ wrangler d1 migrations apply xmas-gift-exchange
 
 ## 13. 非目標（v1）
 
-帳號與驗證、多活動／多房間、即時推播、禮物照片（會大幅提高被認出主人的風險）、禮物標題與標籤、一人多份、預算／性別分組、i18n。
+帳號與驗證、多活動／多房間、即時推播（改用 3 秒輪詢，見 §4）、禮物照片（會大幅提高被認出主人的風險）、禮物標題與標籤、一人多份、預算／性別分組、i18n。
 
 ---
 
@@ -495,9 +637,11 @@ wrangler d1 migrations apply xmas-gift-exchange
 
 1. ~~`src/allocator/` 純函式 + 完整測試~~ ✅ 142 tests（含均勻抽樣）
 2. ~~D1 migrations + Worker routes + 階段守衛 + API 測試~~ ✅ 60 tests
-3. 身分選擇頁 + 填禮物描述頁
-4. 排志願序頁
-5. 管理控台
-6. 公布頁（翻牌卡 / 環狀圖 / 查詢表 / 驗算）
-7. `wrangler deploy` + QR code + PWA manifest
-8. 假資料全流程演練
+3. `GET /api/status` 改版（輪詢用）+ `/phase` 自動補 seed
+4. 前端骨架：設計 token、共用元件、插圖素材、輪詢 hook、身分切換
+5. 身分選擇頁 + 填禮物描述頁
+6. 排志願序頁
+7. 管理控台
+8. 公布頁（翻牌卡 / 垂直鏈 / 查詢表 / 驗算）
+9. `wrangler deploy` + QR code + PWA manifest
+10. 假資料全流程演練

@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import type { AllocationResult } from '../allocator/index.js'
 import { RANK_DEPTH, ROSTER, personName } from '../config/roster.js'
+import type { SubmissionProgress } from '../shared/api.js'
 import { admin } from './admin.js'
 import {
   listGifts,
@@ -85,28 +86,35 @@ app.post('/api/prefs', async (c) => {
   return c.json({ ok: true, count: ranking.length })
 })
 
-/** 提交進度。只回名字與時間，不含任何內容（docs/SPEC.md §3） */
+/**
+ * 全站的輪詢端點（前端每 3 秒打一次），同時餵三個地方：
+ * 階段切換偵測、「還沒填：誰」、身分切換選單的已填標記。
+ *
+ * 與 /api/bootstrap 刻意分開 —— 後者含 roster，太肥不適合輪詢。
+ *
+ * **只回 done 與 updatedAt，絕不含任何描述內容或志願序內容**（docs/SPEC.md §3）。
+ */
 app.get('/api/status', async (c) => {
   const [phase, gifts, prefs] = await Promise.all([
     readPhase(c.env.DB),
     listGifts(c.env.DB),
     listPrefs(c.env.DB),
   ])
-  const done = (ids: Map<string, number>): Array<{ name: string; updatedAt: number }> =>
-    ROSTER.filter((p) => ids.has(p.id)).map((p) => ({
+
+  // 以 ROSTER 為基準展開，缺席者也要有一列（done: false），前端才列得出「還沒填：誰」
+  const progress = (updatedAtOf: Map<string, number>): SubmissionProgress[] =>
+    ROSTER.map((p) => ({
+      personId: p.id,
       name: p.name,
-      updatedAt: ids.get(p.id) as number,
+      done: updatedAtOf.has(p.id),
+      updatedAt: updatedAtOf.get(p.id) ?? null,
     }))
 
-  const giftIds = new Map(gifts.map((g) => [g.owner_id, g.updated_at]))
-  const prefIds = new Map(prefs.map((p) => [p.person_id, p.updated_at]))
   return c.json({
     phase,
     total: ROSTER.length,
-    giftsDone: done(giftIds),
-    prefsDone: done(prefIds),
-    giftsPending: ROSTER.filter((p) => !giftIds.has(p.id)).map((p) => p.name),
-    prefsPending: ROSTER.filter((p) => !prefIds.has(p.id)).map((p) => p.name),
+    gifts: progress(new Map(gifts.map((g) => [g.owner_id, g.updated_at]))),
+    prefs: progress(new Map(prefs.map((p) => [p.person_id, p.updated_at]))),
   })
 })
 

@@ -55,9 +55,34 @@ admin.use('*', async (c, next) => {
 })
 
 /**
- * 產生 seed 並公開 sha256(seed)。只能執行一次（docs/SPEC.md §8）。
- * 兩筆寫入放進同一個 batch（D1 的 batch 是 transaction），避免出現
- * 「有 seed 但沒有 commit」這種無法驗證的中間狀態。
+ * 產生 seed 與 sha256(seed) 的兩筆寫入敘述。
+ *
+ * 兩筆都用 `WHERE NOT EXISTS` 守住，所以重複執行不會覆蓋既有的 seed。
+ * 呼叫端必須把這兩筆放進**同一個 batch**（D1 的 batch 是 transaction），
+ * 否則會出現「有 seed 但沒有 commit」這種無法驗證的中間狀態。
+ */
+async function seedWrites(db: D1Database): Promise<D1PreparedStatement[]> {
+  const seed = randomSeed()
+  const seedCommit = await sha256Hex(seed)
+  return [
+    db
+      .prepare(
+        `INSERT INTO state (k, v) SELECT 'seed', ? WHERE NOT EXISTS (SELECT 1 FROM state WHERE k = 'seed')`,
+      )
+      .bind(seed),
+    db
+      .prepare(
+        `INSERT INTO state (k, v) SELECT 'seed_commit', ? WHERE NOT EXISTS (SELECT 1 FROM state WHERE k = 'seed_commit')`,
+      )
+      .bind(seedCommit),
+  ]
+}
+
+/**
+ * 提早產生 seed 並公開 sha256(seed)（docs/SPEC.md §8）。
+ *
+ * **選用** —— 不呼叫的話 `/phase` 會在推進時自動補上。這支的用途只是讓大家
+ * 早點看到 hash 可以截圖存證。只能執行一次，第二次回 409。
  */
 admin.post('/commit-seed', async (c) => {
   const phase = await readPhase(c.env.DB)
@@ -65,28 +90,25 @@ admin.post('/commit-seed', async (c) => {
     throw new ApiError(409, `只能在 collecting 階段產生 seed（目前 ${phase}）`)
   }
 
-  const seed = randomSeed()
-  const seedCommit = await sha256Hex(seed)
-  const [seedWrite] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO state (k, v) SELECT 'seed', ? WHERE NOT EXISTS (SELECT 1 FROM state WHERE k = 'seed')`,
-    ).bind(seed),
-    c.env.DB.prepare(
-      `INSERT INTO state (k, v) SELECT 'seed_commit', ? WHERE NOT EXISTS (SELECT 1 FROM state WHERE k = 'seed_commit')`,
-    ).bind(seedCommit),
-  ])
-
+  const [seedWrite] = await c.env.DB.batch(await seedWrites(c.env.DB))
   if ((seedWrite?.meta.changes ?? 0) === 0) {
     const existing = await readStateValue(c.env.DB, 'seed_commit')
     return c.json({ error: 'seed 已經產生過，不能重來', seedCommit: existing }, 409)
   }
-  return c.json({ seedCommit })
+  return c.json({ seedCommit: await readStateValue(c.env.DB, 'seed_commit') })
 })
 
 /**
  * 推進階段。這裡只處理 `collecting -> ranking`；
  * `drawing` 只能由 /draw 進入（否則會出現沒有結果的 drawing），
  * `revealed` 只能由 /reveal 進入。
+ *
+ * 階段**不會**自動推進 —— 全員填完描述後仍停在 `collecting`，等管理員按這支。
+ * 否則最後一個人送出的瞬間就凍結全部描述，而總會有人突然想改（docs/SPEC.md §2）。
+ *
+ * 還沒有 seed 的話在這裡一併產生，整組寫入放在同一個 batch（= transaction）。
+ * commit–reveal 的安全性取決於**時點**而非誰按：此刻 prefs 必定還是空的，
+ * 所以自動補產生與管理員提早手動 commit-seed 等價（§8）。
  */
 admin.post('/phase', async (c) => {
   const body = await readJsonBody(c.req.raw)
@@ -101,19 +123,24 @@ admin.post('/phase', async (c) => {
     throw new ApiError(400, `${to} 階段要用 /api/admin/${to === 'drawing' ? 'draw' : 'reveal'}`)
   }
 
-  if ((await readStateValue(c.env.DB, 'seed_commit')) === null) {
-    throw new ApiError(409, '進入 ranking 前必須先執行 commit-seed')
-  }
   const owners = new Set((await listGifts(c.env.DB)).map((g) => g.owner_id))
   const missing = ROSTER.filter((p) => !owners.has(p.id)).map((p) => p.name)
   if (missing.length > 0) {
     return c.json({ error: '還有人沒填禮物描述', missing }, 409)
   }
 
-  if (!(await advancePhase(c.env.DB, from, to))) {
+  const writes =
+    (await readStateValue(c.env.DB, 'seed_commit')) === null ? await seedWrites(c.env.DB) : []
+  // 條件式 UPDATE 放在最後：phase 仍是 from 才會真的推進
+  writes.push(
+    c.env.DB.prepare(`UPDATE state SET v = ? WHERE k = 'phase' AND v = ?`).bind(to, from),
+  )
+  const results = await c.env.DB.batch(writes)
+
+  if ((results[results.length - 1]?.meta.changes ?? 0) === 0) {
     throw new ApiError(409, '階段已被其他人變更，請重新整理')
   }
-  return c.json({ phase: to })
+  return c.json({ phase: to, seedCommit: await readStateValue(c.env.DB, 'seed_commit') })
 })
 
 admin.get('/prefs', async (c) => {
