@@ -11,9 +11,15 @@
       "database_id": "44f6a466-685e-4720-95ea-923b1cf203e9",
       "migrations_dir": "migrations"
     }
-  ]
+  ],
   // ADMIN_SECRET 不寫在這裡 —— 用 `wrangler secret put ADMIN_SECRET`，
   // 本機開發放 .dev.vars（已 gitignore）。見 docs/SPEC.md §3。
   //
-  // 靜態資產（Workers Static Assets）等第 3 步有前端時再加 "assets"。
+  // 前端（vite build 輸出）由 Workers Static Assets 服務，與 /api 同源。
+  // SPA fallback：/gift、/rank 這類前端路由都回 index.html；/api/* 一律先進 Worker。
+  "assets": {
+    "directory": "./dist/client",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  }
 }

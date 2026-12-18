@@ -6,17 +6,26 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.web.json",
     "bench": "vitest bench --run",
     "types": "wrangler types",
     "pretypecheck": "wrangler types",
     "dev": "wrangler dev",
+    "dev:web": "vite",
+    "build": "vite build",
     "db:migrate": "wrangler d1 migrations apply xmas-gift-exchange --remote",
-    "db:migrate:local": "wrangler d1 migrations apply xmas-gift-exchange --local"
+    "db:migrate:local": "wrangler d1 migrations apply xmas-gift-exchange --local",
+    "deploy": "vite build && wrangler deploy"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.13.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tailwindcss": "^4.3.5",
     "typescript": "^5.7.2",
+    "vite": "^8.4.4",
     "vitest": "^4.1.12",
     "wrangler": "^4.176.0"
   },
@@ -27,6 +36,10 @@
     "workerd@1.20261216.1": true
   },
   "dependencies": {
-    "hono": "^5.0.3"
+    "@tanstack/react-query": "^5.108.8",
+    "hono": "^5.0.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router": "^8.5.5"
   }
 }
