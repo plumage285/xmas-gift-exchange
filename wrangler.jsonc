@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "xmas-gift-exchange",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "xmas-gift-exchange",
+      "database_id": "44f6a466-685e-4720-95ea-923b1cf203e9",
+      "migrations_dir": "migrations"
+    }
+  ]
+  // ADMIN_SECRET 不寫在這裡 —— 用 `wrangler secret put ADMIN_SECRET`，
+  // 本機開發放 .dev.vars（已 gitignore）。見 docs/SPEC.md §3。
+  //
+  // 靜態資產（Workers Static Assets）等第 3 步有前端時再加 "assets"。
+}

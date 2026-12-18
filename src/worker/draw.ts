@@ -1,0 +1,44 @@
+import { allocate, type AllocationResult, type AllocatorInput } from '../allocator/index.js'
+import { RANK_DEPTH } from '../config/roster.js'
+import { listPrefs, parseRanking, type GiftRow } from './db.js'
+import { ApiError } from './env.js'
+
+/**
+ * 從 D1 組出演算法輸入。
+ *
+ * `persons` 取自 **gifts 表的 owner**，不是 ROSTER —— 報名後沒來的人會被從
+ * gifts 表刪掉（docs/SPEC.md §9），用 owner 當名單就自動處理掉他，
+ * 而其他人志願序中指向他禮物的項目由 sanitize 略過。
+ */
+export async function buildAllocatorInput(
+  db: D1Database,
+  gifts: readonly GiftRow[],
+  seed: string,
+): Promise<AllocatorInput> {
+  if (gifts.length < 2) {
+    throw new ApiError(400, `至少要有 2 份禮物才能抽選（目前 ${gifts.length} 份）`)
+  }
+
+  const persons = gifts.map((g) => g.owner_id)
+  const giftIds = gifts.map((g) => g.gift_id)
+  const ownerOf: Record<string, string> = {}
+  for (const g of gifts) ownerOf[g.gift_id] = g.owner_id
+
+  const personSet = new Set(persons)
+  const rankings: Record<string, string[]> = {}
+  for (const row of await listPrefs(db)) {
+    // 只有還在名單上的人的志願序算數
+    if (personSet.has(row.person_id)) rankings[row.person_id] = parseRanking(row.ranking)
+  }
+
+  return { persons, gifts: giftIds, ownerOf, rankings, rankDepth: RANK_DEPTH, seed }
+}
+
+export function runAllocation(input: AllocatorInput): AllocationResult {
+  try {
+    return allocate(input)
+  } catch (err) {
+    // 演算法只在輸入不合法或超出數值安全範圍時拋錯，兩者都是伺服器端的問題
+    throw new ApiError(500, `抽選失敗：${err instanceof Error ? err.message : String(err)}`)
+  }
+}

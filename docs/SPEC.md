@@ -115,11 +115,14 @@ collecting ──→ ranking ──→ drawing ──→ revealed
 | 端點 | 說明 |
 |---|---|
 | `GET /api/bootstrap` | `{ phase, roster, rankDepth, seedCommit }` |
-| `GET /api/gifts` | `[{ giftId, descr }]`，**不含 ownerId**，每次請求重新 shuffle。`revealed` 後額外附 `ownerName` |
-| `POST /api/gift` | `{ personId, descr }`，依 `personId` upsert。僅 `collecting`。`descr` 1–60 字 |
+| `GET /api/gifts` | `[{ giftId, descr }]`，**不含 ownerId**，每次請求重新 shuffle。**`collecting` 階段回 403**，`revealed` 後額外附 `ownerName` |
+| `POST /api/gift` | `{ personId, descr }`，依 `personId` upsert（不換 `gift_id`）。僅 `collecting`。`descr` 1–60 字、單行 |
 | `POST /api/prefs` | `{ personId, ranking: [giftId] }`，依 `personId` upsert。僅 `ranking`。長度 ≤ `RANK_DEPTH`、不得重複、元素須存在。**允許空陣列**、**允許含自己的禮物**（分配時忽略） |
-| `GET /api/status` | `{ phase, total, giftsDone: [{name, updatedAt}], prefsDone: [...] }` |
+| `GET /api/status` | `{ phase, total, giftsDone: [{name, updatedAt}], prefsDone, giftsPending, prefsPending }` |
 | `GET /api/result` | `revealed` 前回 403 |
+
+`GET /api/gifts` 在 `collecting` 回 403 的理由：該階段 `/api/status` 看得到「誰剛剛交了」，
+若同時能讀清單，比對前後差異就能把新出現的描述對上那個人。描述只在 `ranking` 之後才需要被看到。
 
 `GET /api/result` 回傳：
 
@@ -137,12 +140,17 @@ collecting ──→ ranking ──→ drawing ──→ revealed
       "contenders": ["阿德","柴柴"], "winner": "柴柴" }
   ],
   "verification": {
-    "seed": "3f81...", "seedCommit": "9f2c...",
-    "rankings": { "阿德": ["a7f3...", "0b19..."] },
-    "ownerOf": { "a7f3...": "阿強" }
+    "seed": "3f81...", "seedCommit": "9f2c...", "rankDepth": 8,
+    "persons": ["p01", "p02"], "gifts": ["a7f3...", "0b19..."],
+    "ownerOf": { "a7f3...": "p02" },
+    "rankings": { "p01": ["a7f3...", "0b19..."] }
   }
 }
 ```
+
+`assignment` / `cycles` / `contested` 用顯示名；`verification` 一律用 `personId` / `giftId`
+—— 它要被原樣餵回 `allocate()` 重算，顯示名可能重複（§9）。
+`cycles` 的每個節點是 `{ personId, name, giftId, giftDescr }`，其中 `giftId` 是**他帶來的**那份。
 
 ### 管理端點
 
@@ -150,11 +158,15 @@ collecting ──→ ranking ──→ drawing ──→ revealed
 
 | 端點 | 作用 |
 |---|---|
-| `POST /api/admin/commit-seed` | 產生 seed，公開 `sha256(seed)`。僅 `collecting`，只能執行一次 |
-| `POST /api/admin/phase` | 推進階段，驗證單向與前置條件 |
+| `POST /api/admin/commit-seed` | 產生 seed，公開 `sha256(seed)`。僅 `collecting`，只能執行一次（第二次回 409） |
+| `POST /api/admin/phase` | **只處理 `collecting -> ranking`**。前置：已 commit-seed、全員都填了描述（否則 409 並列出缺誰） |
 | `GET /api/admin/prefs` | 讀取全部志願序 |
-| `POST /api/admin/draw` | 跑演算法寫入 `result`，`phase -> drawing`。**冪等**：已有結果則回傳既有結果，不重算 |
+| `POST /api/admin/draw` | `phase -> drawing` 後跑演算法寫入 `result`。**冪等**：已有結果則回傳既有結果，不重算。回傳的 preview 只有統計，**不含 assignment** |
 | `POST /api/admin/reveal` | `phase -> revealed`，公開 seed 與全部志願序 |
+
+`drawing` 只能由 `/draw` 進入、`revealed` 只能由 `/reveal` 進入 —— 否則會出現「沒有結果的 drawing」。
+`/draw` 先把階段推到 `drawing`（擋住 `/api/prefs` 的寫入）再讀志願序，確保計算途中資料不會被改；
+但禮物數量的檢查要在推進階段**之前**做，否則抽選失敗就會卡在回不去的 `drawing`。
 
 ---
 
@@ -444,8 +456,8 @@ wrangler d1 migrations apply xmas-gift-exchange
 
 ## 14. 待辦
 
-1. `src/allocator/` 純函式 + 完整測試 ← **先做完這個**（離線可驗證）
-2. D1 migrations + Worker routes + 階段守衛 + API 測試
+1. ~~`src/allocator/` 純函式 + 完整測試~~ ✅ 114 tests
+2. ~~D1 migrations + Worker routes + 階段守衛 + API 測試~~ ✅ 59 tests
 3. 身分選擇頁 + 填禮物描述頁
 4. 排志願序頁
 5. 管理控台
