@@ -71,7 +71,7 @@ function GiftForm({ personId }: { personId: string }) {
             disabled={closed}
           />
           <div className="mt-1 flex justify-between text-sm">
-            <span className="text-muted">讓人判斷想不想要，但不要寫到被認出是你 🤫</span>
+            <span className="text-muted">讓別人判斷想不想要，但不要直接寫出是什麼禮物 🤫</span>
             <span className={tooLong ? 'font-bold text-accent' : 'text-muted'}>
               {length}/{DESCR_MAX}
             </span>

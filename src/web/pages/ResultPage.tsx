@@ -228,8 +228,11 @@ function Chain({ cycle }: { cycle: ChainNode[] }) {
         <div key={node.personId} className="flex flex-col items-center">
           <NameChip name={node.name} />
           <div className="flex flex-col items-center px-2 py-1 text-center text-sm">
-            <span className="text-muted">│ 給</span>
-            <span className="max-w-72 break-words">🎁「{node.giftDescr}」</span>
+            <span className="text-muted">│</span>
+            <span className="max-w-72 break-words">
+              <span className="text-muted">給</span> 🎁「{node.giftDescr}」
+            </span>
+            <span className="text-muted">│</span>
             <span className="text-muted">▼</span>
           </div>
         </div>
