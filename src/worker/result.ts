@@ -1,47 +1,9 @@
 import type { AllocationResult } from '../allocator/index.js'
 import { ROSTER, RANK_DEPTH, personName } from '../config/roster.js'
+import type { PublicResult, Who } from '../shared/api.js'
 import type { GiftRow } from './db.js'
 
-type Who = { personId: string; name: string }
-
-/**
- * 公布頁用的結果（docs/SPEC.md §4、§7）。
- * 只在 `phase === 'revealed'` 之後才會離開伺服器。
- */
-export type PublicResult = {
-  assignment: Array<{
-    receiverId: string
-    receiver: string
-    giftId: string
-    giftDescr: string
-    giverId: string
-    giver: string
-    rank: number
-  }>
-  /** cycles[k][i] 帶來的禮物，給了 cycles[k][(i+1) % len] */
-  cycles: Array<Array<Who & { giftId: string; giftDescr: string }>>
-  rankHistogram: Record<string, number>
-  worstRank: number
-  rankDepth: number
-  /** 'uniform' = 在所有同樣好的分配中均勻抽選；'deterministic' = 規模過大而退回單一解 */
-  sampling: AllocationResult['sampling']
-  /**
-   * 同樣好的分配共有幾組。公布頁要不要顯示隨意 —— 刻意不提供「某人拿到某禮物的
-   * 機率」，那個數字現場解釋成本太高（§7）。
-   */
-  optimalCount: number
-  contested: Array<{ giftId: string; giftDescr: string; contenders: Who[]; winner: Who }>
-  /** 讓任何人能在瀏覽器裡用同一支純函式重算比對（docs/SPEC.md §8） */
-  verification: {
-    seed: string
-    seedCommit: string | null
-    rankDepth: number
-    persons: string[]
-    gifts: string[]
-    ownerOf: Record<string, string>
-    rankings: Record<string, string[]>
-  }
-}
+export type { PublicResult } from '../shared/api.js'
 
 const displayName = (personId: string): string => personName(personId) ?? personId
 

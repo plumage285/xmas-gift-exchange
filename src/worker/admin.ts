@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import type { AllocationResult } from '../allocator/index.js'
 import { ROSTER, personName } from '../config/roster.js'
+import type { DrawPreview } from '../shared/api.js'
 import {
   advancePhase,
   insertStateIfAbsent,
@@ -218,14 +219,7 @@ admin.post('/reveal', async (c) => {
 })
 
 /** 公布前給管理員看的摘要。刻意不含 assignment —— 管理員也不該提前知道誰拿誰 */
-function previewOf(result: AllocationResult): {
-  rankHistogram: Record<string, number>
-  worstRank: number
-  /** 抽選方式。讓管理員看得見「有沒有因為規模過大而退回單一解」 */
-  sampling: AllocationResult['sampling']
-  optimalCount: number
-  cycleSizes: number[]
-} {
+function previewOf(result: AllocationResult): DrawPreview {
   return {
     rankHistogram: result.rankHistogram ?? {},
     worstRank: result.worstRank ?? 0,

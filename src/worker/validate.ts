@@ -1,8 +1,8 @@
 import { personName, RANK_DEPTH } from '../config/roster.js'
+import { DESCR_MAX, DESCR_MIN } from '../shared/api.js'
 import { ApiError } from './env.js'
 
-export const DESCR_MIN = 1
-export const DESCR_MAX = 60
+export { DESCR_MAX, DESCR_MIN } from '../shared/api.js'
 
 /** 控制字元（含換行）。描述是「一行」，換行會破壞所有排版 */
 const CONTROL_CHARS = /\p{Cc}/u
