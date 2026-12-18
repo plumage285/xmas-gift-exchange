@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 import { verifyResult } from '../../src/allocator/index.js'
 import { RANK_DEPTH, ROSTER } from '../../src/config/roster.js'
-import type { PublicResult } from '../../src/worker/result.js'
+import type { PublicResult, StatusResponse } from '../../src/shared/api.js'
 import {
   ADMIN_HEADERS,
   api,
@@ -252,20 +252,30 @@ describe('POST /api/prefs', () => {
 })
 
 describe('GET /api/status', () => {
-  it('只回名字與時間，並列出還沒交的人', async () => {
+  it('以名單展開每個人的 done / updatedAt，不含任何描述或志願序內容', async () => {
     await postJson('/api/gift', { personId: someone, descr: descrFor(0) })
-    const body = await json<{
-      total: number
-      giftsDone: Array<{ name: string; updatedAt: number }>
-      giftsPending: string[]
-      prefsDone: unknown[]
-    }>(await api('/api/status'))
+    const res = await api('/api/status')
+    const body = await json<StatusResponse>(res)
 
+    expect(body.phase).toBe('collecting')
     expect(body.total).toBe(N)
-    expect(body.giftsDone).toHaveLength(1)
-    expect(Object.keys(body.giftsDone[0]!).sort()).toEqual(['name', 'updatedAt'])
-    expect(body.giftsPending).toHaveLength(N - 1)
-    expect(body.prefsDone).toHaveLength(0)
+    expect(body.gifts).toHaveLength(N)
+    expect(body.prefs).toHaveLength(N)
+    for (const row of [...body.gifts, ...body.prefs]) {
+      expect(Object.keys(row).sort()).toEqual(['done', 'name', 'personId', 'updatedAt'])
+    }
+
+    const mine = body.gifts.find((g) => g.personId === someone)
+    expect(mine).toMatchObject({ done: true, updatedAt: expect.any(Number) })
+    expect(body.gifts.filter((g) => !g.done)).toHaveLength(N - 1)
+    expect(body.gifts.find((g) => g.personId === other)).toMatchObject({
+      done: false,
+      updatedAt: null,
+    })
+    expect(body.prefs.every((p) => !p.done)).toBe(true)
+
+    // 匿名性：描述內容絕不出現在輪詢端點
+    expect(JSON.stringify(body)).not.toContain(descrFor(0))
   })
 })
 
@@ -308,10 +318,26 @@ describe('POST /api/admin/commit-seed', () => {
 })
 
 describe('POST /api/admin/phase', () => {
-  it('沒 commit-seed 不能進 ranking', async () => {
+  it('沒先 commit-seed 也能進 ranking：seed 與 commit 一併建立且 sha256(seed) === commit', async () => {
     await submitAllGifts()
     const res = await postJson('/api/admin/phase', { to: 'ranking' }, ADMIN_HEADERS)
-    expect(res.status).toBe(409)
+    expect(res.status).toBe(200)
+    const { seedCommit } = await json<{ phase: string; seedCommit: string }>(res)
+
+    const seed = await env.DB.prepare(`SELECT v FROM state WHERE k = 'seed'`).first<{ v: string }>()
+    expect(seed).not.toBeNull()
+    expect(await sha256Hex(seed!.v)).toBe(seedCommit)
+    expect((await json<{ seedCommit: string }>(await api('/api/bootstrap'))).seedCommit).toBe(
+      seedCommit,
+    )
+  })
+
+  it('已先 commit-seed 時，推進不會換掉既有的 seed', async () => {
+    await submitAllGifts()
+    const committed = await commitSeed()
+    const res = await postJson('/api/admin/phase', { to: 'ranking' }, ADMIN_HEADERS)
+    expect(res.status).toBe(200)
+    expect((await json<{ seedCommit: string }>(res)).seedCommit).toBe(committed)
   })
 
   it('有人沒填禮物描述就回 409 並列出是誰', async () => {
