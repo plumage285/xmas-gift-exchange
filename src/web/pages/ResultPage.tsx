@@ -3,14 +3,13 @@ import type { PublicResult } from '../../shared/api.js'
 import { errorMessage, useBootstrap, useResult, useStatus } from '../api.js'
 import { useIdentity } from '../identity.js'
 import { Art, Card, Divider, ErrorText, Loading } from '../ui.js'
-import { Verify } from '../Verify.js'
 
 type Assignment = PublicResult['assignment'][number]
 type ChainNode = PublicResult['cycles'][number][number]
 
 /**
  * `/result`：公布頁（docs/SPEC.md §7）。
- * ① 我的卡片（翻牌）② 傳遞鏈 ③ 查詢對照表 ④ 彩蛋（統計、搶禮物故事、驗算）
+ * ① 我的卡片（翻牌）② 傳遞鏈（含禮物描述）③ 全部志願序（標出各自拿到哪一個）
  *
  * **不顯示任何機率** —— 現場沒人想聽解釋，徒增困惑。
  */
@@ -80,10 +79,7 @@ function ResultView({ result }: { result: PublicResult }) {
       <Chains cycles={result.cycles} />
 
       <Divider />
-      <Lookup assignment={result.assignment} />
-
-      <Divider />
-      <Extras result={result} />
+      <AllRankings result={result} />
 
       <div className="pt-4 text-center">
         <Art name="cheers" className="mx-auto h-16" />
@@ -194,20 +190,20 @@ function Confetti() {
 
 /**
  * 垂直鏈，不畫環狀圖 —— 390px 寬的直向螢幕上環狀 SVG 只會擠成一團。
- * cycle[i] 帶的禮物給了 cycle[i+1]；最後一節用「回到 X」收尾，不畫回捲線。
+ * cycle[i] 帶的禮物給了 cycle[i+1]；每一步直接寫出是哪份禮物，
+ * 最後一步照樣畫回第一個人，整圈讀起來是同一種句型。
  */
 function Chains({ cycles }: { cycles: PublicResult['cycles'] }) {
   return (
     <section>
       <h2 className="text-xl font-bold">傳遞鏈</h2>
-      <p className="mt-1 text-sm text-muted">A → B 表示 A 帶的禮物給 B。點名字看他帶了什麼。</p>
       <div className="mt-3 space-y-4">
         {cycles.map((cycle, k) => (
           <Card key={k}>
             <h3 className="font-bold">
-              第 {k + 1} 圈（{cycle.length} 人）
+              第 {k + 1} 圈（{cycle.length} 人{cycle.length === 2 ? '・互換' : ''}）
             </h3>
-            {cycle.length === 2 ? <Swap pair={cycle} /> : <Chain cycle={cycle} />}
+            <Chain cycle={cycle} />
           </Card>
         ))}
       </div>
@@ -215,141 +211,82 @@ function Chains({ cycles }: { cycles: PublicResult['cycles'] }) {
   )
 }
 
-function NodeChip({ node }: { node: ChainNode }) {
-  const [open, setOpen] = useState(false)
+function NameChip({ name }: { name: string }) {
   return (
-    <div className="flex flex-col items-center">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="min-h-12 rounded-full border-2 border-ink bg-card px-5 font-bold"
-      >
-        {node.name}
-      </button>
-      {open && (
-        <p className="animate-pop-in mt-1 max-w-64 text-center text-sm text-muted">
-          帶了「{node.giftDescr}」
-        </p>
-      )}
-    </div>
+    <span className="inline-flex min-h-12 items-center rounded-full border-2 border-ink bg-card px-5 font-bold">
+      {name}
+    </span>
   )
 }
 
 function Chain({ cycle }: { cycle: ChainNode[] }) {
   const first = cycle[0]
+  if (!first) return null
   return (
     <div className="mt-3 flex flex-col items-center">
-      {cycle.map((node, i) => (
+      {cycle.map((node) => (
         <div key={node.personId} className="flex flex-col items-center">
-          <NodeChip node={node} />
-          {i < cycle.length - 1 && (
-            <div className="flex flex-col items-center py-1 text-sm text-muted" aria-label="給">
-              <span>│ 給</span>
-              <span>▼</span>
-            </div>
-          )}
+          <NameChip name={node.name} />
+          <div className="flex flex-col items-center px-2 py-1 text-center text-sm">
+            <span className="text-muted">│ 給</span>
+            <span className="max-w-72 break-words">🎁「{node.giftDescr}」</span>
+            <span className="text-muted">▼</span>
+          </div>
         </div>
       ))}
-      {first && <p className="mt-2 text-sm text-muted">╰──→ 回到 {first.name}</p>}
+      <NameChip name={first.name} />
     </div>
   )
 }
 
-/** 長度 2 的環標示為「互換」 */
-function Swap({ pair }: { pair: ChainNode[] }) {
-  const [a, b] = pair
-  if (!a || !b) return null
-  return (
-    <div className="mt-3 flex items-start justify-center gap-3">
-      <NodeChip node={a} />
-      <span className="pt-3 text-xl" aria-label="互換">
-        ⇄
-      </span>
-      <NodeChip node={b} />
-      <span className="mt-3 rounded-full bg-badge/40 px-2 text-sm">互換</span>
-    </div>
-  )
-}
+// ---------- ③ 全部志願序 ----------
 
-// ---------- ③ 查詢對照表 ----------
+/**
+ * 每個人排了什麼，並在他實際拿到的那一項打勾。
+ * 拿到的不在志願序裡（含留空、沒交）就不會有勾。
+ */
+function AllRankings({ result }: { result: PublicResult }) {
+  const { rankings } = result.verification
+  const descrOf = new Map(result.assignment.map((a) => [a.giftId, a.giftDescr]))
 
-/** 按名字排序的完整列表，沒帶手機的人也能在這裡被查到（§7）。不做搜尋框，直接瀏覽 */
-function Lookup({ assignment }: { assignment: Assignment[] }) {
-  const rows = [...assignment].sort((a, b) => a.giver.localeCompare(b.giver, 'zh-Hant-TW'))
   return (
     <section>
-      <h2 className="text-xl font-bold">查詢對照表</h2>
+      <h2 className="text-xl font-bold">全部志願序</h2>
+      <p className="mt-1 text-sm text-muted">✓ 是最後拿到的那一份</p>
       <Card className="mt-3">
         <ul className="divide-y divide-ink/15">
-          {rows.map((r) => (
-            <li key={r.receiverId} className="py-2">
-              <p className="text-lg">
-                <span className="font-bold">{r.giver}</span>
-                <span className="mx-2 text-muted">─給→</span>
-                <span className="font-bold">{r.receiver}</span>
-              </p>
-              <p className="text-sm text-muted">「{r.giftDescr}」</p>
-            </li>
-          ))}
+          {result.assignment.map((a) => {
+            const ranking = rankings[a.receiverId]
+            return (
+              <li key={a.receiverId} className="py-3">
+                <p className="font-bold">{a.receiver}</p>
+                {ranking === undefined ? (
+                  <p className="text-sm text-muted">沒交志願序</p>
+                ) : ranking.length === 0 ? (
+                  <p className="text-sm text-muted">留空，交給系統</p>
+                ) : (
+                  <ol className="mt-1 space-y-0.5 text-sm">
+                    {ranking.map((giftId, i) => {
+                      const got = giftId === a.giftId
+                      return (
+                        <li key={giftId} className={`flex gap-2 ${got ? 'font-bold' : ''}`}>
+                          <span className="w-5 shrink-0 text-right">{i + 1}.</span>
+                          <span className="min-w-0 flex-1 break-words">
+                            {descrOf.get(giftId) ?? giftId}
+                          </span>
+                          <span className="w-5 shrink-0" aria-label={got ? '拿到這份' : undefined}>
+                            {got ? '✓' : ''}
+                          </span>
+                        </li>
+                      )
+                    })}
+                  </ol>
+                )}
+              </li>
+            )
+          })}
         </ul>
       </Card>
-    </section>
-  )
-}
-
-// ---------- ④ 彩蛋 ----------
-
-function Extras({ result }: { result: PublicResult }) {
-  const { rankHistogram, contested } = result
-  const ranks = Object.keys(rankHistogram)
-    .filter((k) => k !== 'unranked' && (rankHistogram[k] ?? 0) > 0)
-    .sort((a, b) => Number(a) - Number(b))
-  const unranked = rankHistogram['unranked'] ?? 0
-
-  return (
-    <section className="space-y-4">
-      <h2 className="text-xl font-bold">彩蛋</h2>
-
-      <Card>
-        <h3 className="font-bold">滿意度統計</h3>
-        <p className="mt-1">
-          {[...ranks.map((r) => `第${r}志願 ${rankHistogram[r]} 人`), `沒排到 ${unranked} 人`].join(
-            '／',
-          )}
-        </p>
-        <p className="mt-1 text-xs text-muted">「沒排到」包含沒填志願序、交給系統分配的人。</p>
-      </Card>
-
-      {contested.length > 0 && (
-        <Card>
-          <h3 className="font-bold">搶禮物故事</h3>
-          <ul className="mt-2 space-y-2">
-            {contested.map((c) => {
-              const names = c.contenders.map((p) => p.name)
-              const won = c.contenders.some((p) => p.personId === c.winner.personId)
-              return (
-                <li key={c.giftId}>
-                  {names.join('、')} 都把「{c.giftDescr}」排第一，
-                  {won ? (
-                    <>
-                      最後由 <b>{c.winner.name}</b> 拿到
-                      {names.length === 2 &&
-                        `，${names.find((n) => n !== c.winner.name)} 讓了一步`}
-                    </>
-                  ) : (
-                    <>
-                      結果被 <b>{c.winner.name}</b> 拿走了 😆
-                    </>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        </Card>
-      )}
-
-      <Verify result={result} />
     </section>
   )
 }
