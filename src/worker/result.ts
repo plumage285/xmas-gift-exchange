@@ -23,6 +23,13 @@ export type PublicResult = {
   rankHistogram: Record<string, number>
   worstRank: number
   rankDepth: number
+  /** 'uniform' = 在所有同樣好的分配中均勻抽選；'deterministic' = 規模過大而退回單一解 */
+  sampling: AllocationResult['sampling']
+  /**
+   * 同樣好的分配共有幾組。公布頁要不要顯示隨意 —— 刻意不提供「某人拿到某禮物的
+   * 機率」，那個數字現場解釋成本太高（§7）。
+   */
+  optimalCount: number
   contested: Array<{ giftId: string; giftDescr: string; contenders: Who[]; winner: Who }>
   /** 讓任何人能在瀏覽器裡用同一支純函式重算比對（docs/SPEC.md §8） */
   verification: {
@@ -86,6 +93,8 @@ export function renderResult(args: {
     rankHistogram: result.rankHistogram,
     worstRank: result.worstRank,
     rankDepth: RANK_DEPTH,
+    sampling: result.sampling,
+    optimalCount: result.optimalCount,
     contested: result.contested.map((c) => ({
       giftId: c.giftId,
       giftDescr: descrOf.get(c.giftId) ?? '',

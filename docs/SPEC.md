@@ -219,11 +219,28 @@ sentinel = n * B^m + 1          （禁止或 rank > k* 的邊）
 
 求解器：Hungarian（最短增廣路變體）`O(n³)`。
 
-**步驟 3 — 多組最佳解時的隨機化**
+**步驟 3 — 在所有最佳解中均勻抽選**
 
-`buildProblem` 依 seed 打亂 persons 與 gifts 的順序；Hungarian 對固定輸入順序是決定性的，因此哪一組最佳解被選中由 seed 決定、可重現。
+不讓 Hungarian 的 tie-breaking 決定哪一組最佳解勝出（它偏好什麼取決於實作細節，講不清楚也驗不了）。改成先把「所有同樣好的解」圈出來，再依 seed 從中均勻抽一組。
 
-> 這不是在所有最佳解上的均勻分布，只是可重現的隨機化。對朋友聚會的公平性足夠，且因可重現，任何人都能驗算。
+**圈出所有最佳解（tight 子圖）**：由 LP 對偶的互補鬆弛條件，Hungarian 終止時的對偶位能 `u, v` 滿足所有邊 `cost(i,g) ≥ u_i + v_g`，匹配邊取等號。稱取等號的邊為 **tight**。
+
+- tight 子圖的任一完美匹配，總成本 `= Σu + Σv =` 最佳值 → 它是最佳解
+- 任一最佳解的每條邊都必須 tight，否則總成本嚴格大於 `Σu + Σv`
+
+兩個方向都成立，所以 **「所有最佳解」 ≡ 「tight 子圖的所有完美匹配」**。
+（成本全為整數 ⇒ `u, v` 也全為整數，可直接用 `===` 判斷是否 tight。）
+
+**計數與抽樣**：把 tight 子圖切成連通分量（匹配邊必定 tight ⇒ 每個分量的列數 = 行數），各分量獨立處理 —— 完美匹配集合是各分量的笛卡兒積，各分量各自均勻即整體均勻。
+
+每個分量用子集合 DP 計數：`g[S]` = 把第 `m - |S|` 列起的所有列完美配進行集合 `S` 的方法數，`O(2^m · m)`。再用 self-reducibility 逐列抽樣：在第 `i` 列以 `g[S \ {j}] / g[S]` 的機率抽行 `j`。這讓每組完美匹配被抽中的機率恰為 `1 / 總數`。
+
+**規模上限**：分量大小 > `MAX_SAMPLING_COMPONENT`（= 18）時退回 Hungarian 的單一解，結果用 `sampling: 'deterministic'` 標示。仍是最佳解、仍可重算驗證，只是不保證均勻。實測最壞情況（全員留空）m=18 約 3 ms、m=20 約 11 ms，而 Workers 免費方案每次請求只有 10 ms CPU。
+
+**實際規模的成本**：11 人全員留空（最稠密）實測 **0.07 ms**、最佳解共 14,684,570 組（= 錯排數 D(11)）。離上限有兩個數量級餘裕，**所以不需要強制大家填志願序** —— 強制只會壓縮 DP 的內層迴圈，主導成本的 `2^m` 外層迴圈不變；而且硬要人排滿會產生雜訊志願，演算法分不出雜訊與真心，反而讓結果更不公平。
+
+> ⚠️ **均勻 ≠ 每個人拿到每份禮物的機率相同。** 某人拿到某份禮物的機率是「含這條邊的最佳解數 ÷ 總數」，會受其他人有幾種配法影響；只有在結構完全對稱時才等於均分。保證的是「每一組同樣好的分配被選中的機率相同」。
+> 公布頁**刻意不顯示任何機率**（§7）。
 
 ### 5.3 輸出
 
@@ -235,6 +252,8 @@ type AllocationResult = {
   rankOf: Record<PersonId, number>
   rankHistogram: Record<string, number> // '1'..'8' | 'unranked'
   worstRank: number                     // = k*
+  sampling: 'uniform' | 'deterministic' // 見步驟 3
+  optimalCount: number                  // 同樣好的分配共幾組（deterministic 時為 0）
   cycles: PersonId[][]
   contested: Array<{ giftId; contenders: PersonId[]; winner: PersonId }>
 }
@@ -288,9 +307,11 @@ type AllocationResult = {
 
 志願序滿 `RANK_DEPTH` 後 `[+]` 變灰。選填加強：可長按拖曳（`dnd-kit` long-press sensor）作為輔助，但 ↑↓ 必須永遠可用。
 
+**不強制填志願序**（即使只要求 1 個也不強制）。效率上沒有必要（§5.2 步驟 3），而且硬要人排滿會產生雜訊志願 —— 演算法分不出雜訊與真心，那個假的第 2 志願會真的去跟別人搶禮物，反而讓結果更不公平。用文案鼓勵即可。
+
 ### 6.3 等待頁
 
-`已交禮物描述 12/12 ✅ ／ 已交志願序 9/12 ／ 還沒交：柴柴、貓貓` + 重新整理按鈕。
+`已交禮物描述 11/11 ✅ ／ 已交志願序 9/11 ／ 還沒交：小寶、阿德` + 重新整理按鈕。
 不做即時推播。
 
 ### 6.4 管理控台
@@ -311,11 +332,16 @@ PWA manifest + `theme-color`；入口 QR code（控台可產生）；深色模�
         ↓
  🎁「喜歡喝咖啡的人會用到」
     來自 → 阿強
-    （你的第 1 志願 🎯）
+
+  恭喜你拿到第 1 順位想要的禮物 🎯
 
       [ 換個人查看 ▾ ]
 ```
 「換個人查看」可選名單中任何人，用來幫沒帶手機的朋友查。
+
+順位訊息的規則：`rank ≤ RANK_DEPTH` 才顯示；`rank > RANK_DEPTH`（拿到的不在自己排的順位內，含完全沒填）**整句不顯示**，只秀禮物與來源。
+
+**不顯示任何機率。** 「你有 83% 的機率拿到這份」這類數字現場沒人想聽解釋，徒增困惑。`optimalCount`（同樣好的分配共幾組）可以不放。
 
 **② 傳遞環狀圖**（資料來自 `cycles`）
 ```
@@ -379,10 +405,12 @@ Vite + React 19 + TypeScript + Tailwind v4 ／ TanStack Query（手動 refetch�
 src/
   allocator/            # 純函式演算法（零依賴、離線可測）
     index.ts            #   allocate() 進入點 + 後處理與自我驗證
-    lexmin.ts           #   核心演算法（§5.2）
+    lexmin.ts           #   核心演算法（§5.2 步驟 1-2）
+    tight.ts            #   由對偶位能圈出「所有最佳解」的子圖（步驟 3）
+    uniform.ts          #   子集合 DP 計數 + 均勻抽樣（步驟 3）
     problem.ts          #   輸入驗證、sanitize、稠密索引結構
     hopcroftKarp.ts     #   二分圖完美匹配（求 k*）
-    hungarian.ts        #   min-cost perfect matching
+    hungarian.ts        #   min-cost perfect matching + 對偶位能
     cycles.ts           #   排列的環分解
     prng.ts             #   可重現 PRNG（cyrb128 + sfc32）
     types.ts
@@ -409,6 +437,7 @@ wrangler d1 migrations apply xmas-gift-exchange
 |---|---|---|
 | `ROSTER` | — | `src/config/roster.ts` |
 | `RANK_DEPTH` | `8` | 同上 |
+| `MAX_SAMPLING_COMPONENT` | `18` | `src/allocator/uniform.ts` |
 | `ADMIN_SECRET` | — | Worker secret |
 
 ---
@@ -431,6 +460,14 @@ wrangler d1 migrations apply xmas-gift-exchange
 8. `cycles` 覆蓋全部 n 人且所有環長度 ≥ 2
 9. sanitize：自己的禮物／重複／不存在的 giftId／超過 `RANK_DEPTH` 都被正確剔除
 
+**均勻抽樣**（§5.2 步驟 3）：
+
+10. `n ≤ 6` 時「抽樣器的支撐集」== 「暴力枚舉出的最佳解集合」—— 不多一組（抽到非最佳解）也不少一組（某些最佳解永遠抽不到）
+11. `optimalCount` 與暴力枚舉的最佳解數量一致；全員留空的 11 人 == 錯排數 `D(11) = 14684570`
+12. 結構對稱的案例上，每組解出現次數落在期望值 ±50% 內
+13. 子集合 DP：完全二分圖 == `n!`、扣掉對角線 == 錯排數、無完美匹配時精確為 `0`
+14. 分量大小超過上限時 `sampling === 'deterministic'`，但結果仍是合法的無自配完美匹配
+
 **邊界**：全空偏好、全員同一第一志願、單一人偏好完整其餘全空、`n = 2`。
 
 ### API
@@ -444,7 +481,7 @@ wrangler d1 migrations apply xmas-gift-exchange
 
 ### 手動
 
-真手機（iOS Safari + Android Chrome）跑完整流程；~15 人假資料演練一次完整活動。
+真手機（iOS Safari + Android Chrome）跑完整流程；11 人假資料演練一次完整活動。
 
 ---
 
@@ -456,8 +493,8 @@ wrangler d1 migrations apply xmas-gift-exchange
 
 ## 14. 待辦
 
-1. ~~`src/allocator/` 純函式 + 完整測試~~ ✅ 114 tests
-2. ~~D1 migrations + Worker routes + 階段守衛 + API 測試~~ ✅ 59 tests
+1. ~~`src/allocator/` 純函式 + 完整測試~~ ✅ 142 tests（含均勻抽樣）
+2. ~~D1 migrations + Worker routes + 階段守衛 + API 測試~~ ✅ 60 tests
 3. 身分選擇頁 + 填禮物描述頁
 4. 排志願序頁
 5. 管理控台

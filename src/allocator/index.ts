@@ -1,5 +1,5 @@
 import { decomposeCycles } from './cycles.js'
-import { lexmin } from './lexmin.js'
+import { lexmin, type LexminResult } from './lexmin.js'
 import { buildProblem, type Problem } from './problem.js'
 import {
   UNRANKED_KEY,
@@ -12,6 +12,7 @@ import {
 
 export type { AllocationResult, AllocatorInput, Contested, GiftId, PersonId } from './types.js'
 export { UNRANKED_KEY } from './types.js'
+export { MAX_SAMPLING_COMPONENT, type SamplingMode } from './uniform.js'
 
 /**
  * 交換禮物分配的唯一進入點。
@@ -22,9 +23,9 @@ export { UNRANKED_KEY } from './types.js'
  */
 export function allocate(input: AllocatorInput): AllocationResult {
   const problem = buildProblem(input)
-  const assignment = lexmin(problem)
-  assertValidAssignment(problem, assignment)
-  return summarize(input, problem, assignment)
+  const solved = lexmin(problem)
+  assertValidAssignment(problem, solved.assignment)
+  return summarize(input, problem, solved)
 }
 
 /**
@@ -63,8 +64,9 @@ function assertValidAssignment(problem: Problem, assignment: Readonly<Int32Array
 function summarize(
   input: AllocatorInput,
   problem: Problem,
-  assigned: Readonly<Int32Array>,
+  solved: LexminResult,
 ): AllocationResult {
+  const assigned = solved.assignment
   const { n, persons, gifts, rank, ownGiftIdx, unranked, rankDepth } = problem
 
   // 誰拿到哪份禮物 / 第幾志願
@@ -105,6 +107,8 @@ function summarize(
   return {
     algorithm: 'lexmin',
     seed: input.seed,
+    sampling: solved.sampling,
+    optimalCount: solved.optimalCount,
     assignment,
     rankOf,
     rankHistogram,

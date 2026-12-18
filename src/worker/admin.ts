@@ -194,11 +194,16 @@ admin.post('/reveal', async (c) => {
 function previewOf(result: AllocationResult): {
   rankHistogram: Record<string, number>
   worstRank: number
+  /** 抽選方式。讓管理員看得見「有沒有因為規模過大而退回單一解」 */
+  sampling: AllocationResult['sampling']
+  optimalCount: number
   cycleSizes: number[]
 } {
   return {
     rankHistogram: result.rankHistogram ?? {},
     worstRank: result.worstRank ?? 0,
+    sampling: result.sampling,
+    optimalCount: result.optimalCount ?? 0,
     cycleSizes: (result.cycles ?? []).map((cycle) => cycle.length),
   }
 }

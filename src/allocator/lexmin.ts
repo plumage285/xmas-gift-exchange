@@ -1,9 +1,21 @@
 import { hopcroftKarp } from './hopcroftKarp.js'
 import { hungarian } from './hungarian.js'
 import { FORBIDDEN, type Problem } from './problem.js'
+import { tightAdjacency } from './tight.js'
+import { sampleUniformOptimal, type SamplingMode } from './uniform.js'
+
+export type LexminResult = {
+  /** assignment[p] = 第 p 人拿到的 giftIdx */
+  assignment: Int32Array
+  sampling: SamplingMode
+  /** 同樣好的分配共有幾組。sampling === 'deterministic' 時為 0（沒算） */
+  optimalCount: number
+  /** 最倒楣的人拿到第幾志願 */
+  kStar: number
+}
 
 /**
- * 演算法 A：字典序最小化（預設）。
+ * 字典序最小化。
  *
  * 目標：先讓「最慘的人」盡可能不慘，再讓拿到第一志願的人盡可能多。
  * 形式化：令 c_r = 拿到第 r 志願的人數，對向量 (c_unranked, ..., c_2, c_1)
@@ -11,7 +23,42 @@ import { FORBIDDEN, type Problem } from './problem.js'
  *
  * 見 docs/SPEC.md §5.3。
  */
-export function lexmin(problem: Problem): Int32Array {
+export function lexmin(problem: Problem): LexminResult {
+  const { n, rng } = problem
+  const { cost, kStar } = lexminCostMatrix(problem)
+
+  // ── 步驟 3：求解 ────────────────────────────────────────────────
+  const { rowToCol, u, v } = hungarian(n, cost)
+
+  // ── 步驟 4：在所有最佳解中均勻抽選 ──────────────────────────────
+  // 不讓 Hungarian 的 tie-breaking 決定哪一組最佳解勝出 —— 它偏好什麼取決於
+  // 實作細節，講不清楚也驗不了。改成先用對偶位能把「所有同樣好的解」圈出來
+  // （見 tight.ts），再依 seed 從中均勻抽一組（見 uniform.ts）。
+  //
+  // 注意：均勻 ≠ 每個人拿到每份禮物的機率相同。某個人拿到某份禮物的機率是
+  // 「含這條邊的最佳解數 ÷ 總數」，會受其他人有幾種配法影響。見 SPEC §5.3。
+  const tight = tightAdjacency(n, cost, u, v)
+  const sampled = sampleUniformOptimal(n, tight, rng)
+  if (sampled !== null) {
+    return {
+      assignment: sampled.rowToCol,
+      sampling: 'uniform',
+      optimalCount: sampled.optimalCount,
+      kStar,
+    }
+  }
+
+  // 規模超過上限：退回 Hungarian 的單一解。仍是最佳解、仍可重算驗證。
+  return { assignment: rowToCol, sampling: 'deterministic', optimalCount: 0, kStar }
+}
+
+/**
+ * 把 lexmin 的目標編碼成成本矩陣，並回傳 k*。
+ *
+ * 匯出是為了讓測試能取得同一份矩陣來檢查 tight 子圖結構，
+ * 不必在測試裡複製一份成本編碼。
+ */
+export function lexminCostMatrix(problem: Problem): { cost: Float64Array; kStar: number } {
   const { n, rank, unranked } = problem
 
   // ── 步驟 1：求 k*（最倒楣的人的志願序）──────────────────────────
@@ -63,6 +110,8 @@ export function lexmin(problem: Problem): Int32Array {
   const sentinel = maxFeasible + 1 // 任一條禁止邊就會超過所有可行解的總成本
 
   // Hungarian 的中間值（成本 - 對偶變數）量級不超過 ~2 倍最大成本。
+  // 這個界限同時保證 u、v 與 u + v 都落在精確整數範圍內，
+  // tight.ts 才能直接用 === 比較是否取等號。
   if (sentinel * 2 >= Number.MAX_SAFE_INTEGER) {
     throw new Error(
       `成本矩陣超出安全整數範圍（n=${n}, 位數=${maxExp}）。` +
@@ -79,7 +128,5 @@ export function lexmin(problem: Problem): Int32Array {
     }
   }
 
-  // ── 步驟 3：求解（輸入順序已在 buildProblem 依 seed 打亂，
-  //     因此多組最佳解之間的選擇是可重現的隨機）────────────────────
-  return hungarian(n, cost)
+  return { cost, kStar }
 }

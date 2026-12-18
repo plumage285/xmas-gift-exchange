@@ -1,3 +1,5 @@
+import type { SamplingMode } from './uniform.js'
+
 export type PersonId = string
 export type GiftId = string
 
@@ -39,6 +41,14 @@ export type Contested = {
 export type AllocationResult = {
   algorithm: Algorithm
   seed: string
+  /**
+   * 這組解是怎麼從「所有同樣好的解」裡選出來的。
+   * 正常情況恆為 'uniform'；'deterministic' 表示 tight 子圖規模超過上限而退回
+   * 單一解（見 uniform.ts 的 SamplingMode）。
+   */
+  sampling: SamplingMode
+  /** 同樣好的分配共有幾組。sampling === 'deterministic' 時為 0（沒算） */
+  optimalCount: number
   /** personId -> 他拿到的 giftId。保證是無固定點的排列 */
   assignment: Record<PersonId, GiftId>
   /** personId -> 他拿到的禮物是第幾志願（沒排到則為 rankDepth + 1） */

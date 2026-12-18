@@ -1,4 +1,5 @@
-import { FORBIDDEN, type Problem } from '../../src/allocator/problem.js'
+import { buildProblem, FORBIDDEN, type Problem } from '../../src/allocator/problem.js'
+import type { AllocatorInput, GiftId, PersonId } from '../../src/allocator/types.js'
 
 /**
  * 暴力枚舉對照組（test-only，不進產品）。
@@ -90,4 +91,34 @@ export function findParetoImprovement(
     if (strictlyBetterSomewhere) found = candidate.slice()
   })
   return found
+}
+
+/**
+ * 把一組分配正規化成可比較的字串 key（依 personId 排序）。
+ * 用 id 而非索引，才不會受 allocator 內部依 seed 洗牌的影響。
+ */
+export function assignmentKey(assignment: Readonly<Record<PersonId, GiftId>>): string {
+  return Object.keys(assignment)
+    .sort()
+    .map((p) => `${p}=${assignment[p]}`)
+    .join(',')
+}
+
+/**
+ * 暴力枚舉「所有字典序最佳解」，回傳排序後的 key 陣列。
+ * 這是驗證均勻抽樣的標準答案：抽樣器的支撐集必須恰好等於這個集合。
+ */
+export function bruteForceOptimalKeys(input: AllocatorInput): string[] {
+  const problem = buildProblem(input)
+  const best = bruteForceBestVector(problem)
+  const keys: string[] = []
+  forEachDerangement(problem, (assigned) => {
+    if (compareRankVectors(rankVectorOf(problem, assigned), best) !== 0) return
+    const assignment: Record<PersonId, GiftId> = {}
+    for (let p = 0; p < problem.n; p++) {
+      assignment[problem.persons[p] as PersonId] = problem.gifts[assigned[p] as number] as GiftId
+    }
+    keys.push(assignmentKey(assignment))
+  })
+  return keys.sort()
 }

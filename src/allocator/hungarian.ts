@@ -5,12 +5,24 @@
  * 見 docs/SPEC.md §5.3 步驟 2。
  */
 
+export type HungarianResult = {
+  /** rowToCol[i] = 第 i 列配到的行 */
+  rowToCol: Int32Array
+  /**
+   * 對偶位能，長度各為 n。終止時滿足互補鬆弛條件：
+   * 所有邊 `cost(i,j) - u[i] - v[j] >= 0`，且匹配邊取等號。
+   * 成本全為整數時 u、v 也全為整數（delta 是整數差的最小值），可直接用 === 比較。
+   * 供 tight.ts 萃取「所有最佳解」的子圖使用。
+   */
+  u: Float64Array
+  v: Float64Array
+}
+
 /**
  * @param n    矩陣邊長
  * @param cost 長度 n*n 的扁平矩陣，cost[i * n + j] = 把第 i 列配給第 j 行的成本
- * @returns    rowToCol[i] = 第 i 列配到的行
  */
-export function hungarian(n: number, cost: Readonly<Float64Array | number[]>): Int32Array {
+export function hungarian(n: number, cost: Readonly<Float64Array | number[]>): HungarianResult {
   if (cost.length !== n * n) {
     throw new Error(`成本矩陣長度應為 ${n * n}，收到 ${cost.length}`)
   }
@@ -76,5 +88,6 @@ export function hungarian(n: number, cost: Readonly<Float64Array | number[]>): I
     const i = p[j] as number
     if (i > 0) rowToCol[i - 1] = j - 1
   }
-  return rowToCol
+  // u、v 內部是 1-indexed，切掉第 0 格（演算法的暫存位）後對齊列／行索引
+  return { rowToCol, u: u.slice(1), v: v.slice(1) }
 }
