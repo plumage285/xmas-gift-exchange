@@ -27,7 +27,20 @@ export function ChoosePage() {
       <div className="py-6 text-center">
         <Art name="hero" className="h-auto w-full" />
         <h1 className="mt-4 text-3xl font-bold">聖誕交換禮物</h1>
-        <p className="mt-2 text-muted">寫一句禮物描述 → 挑想要的 → 交給程式公平分配</p>
+        <ol className="mx-auto mt-4 max-w-xs space-y-2 text-left">
+          {[
+            '用一句話描述你帶的禮物',
+            '看看大家的描述，排出你最想要的禮物',
+            '禮物揭曉！看你拿到誰的禮物 🎁',
+          ].map((step, i) => (
+            <li key={i} className="flex items-start gap-3">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 border-ink bg-badge text-sm font-bold text-[#2c5236]">
+                {i + 1}
+              </span>
+              <span className="pt-0.5">{step}</span>
+            </li>
+          ))}
+        </ol>
       </div>
 
       <Card className="animate-pop-in">
