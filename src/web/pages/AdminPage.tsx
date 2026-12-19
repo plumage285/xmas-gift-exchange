@@ -133,9 +133,11 @@ function Console({ secret, onUnauthorized }: { secret: string; onUnauthorized: (
     }
   }
 
-  const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ['status'] })
-    void queryClient.invalidateQueries({ queryKey: ['bootstrap'] })
+  const refresh = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['status'] }),
+      queryClient.invalidateQueries({ queryKey: ['bootstrap'] }),
+    ])
   }
 
   const commitSeed = useMutation({
@@ -152,7 +154,7 @@ function Console({ secret, onUnauthorized }: { secret: string; onUnauthorized: (
 
   const { phases } = data
   const collecting = kindsIn(phases, 'collecting')
-  const allGifts = data.gifts.every((p) => KINDS.every((k) => p[k].done))
+  const allGifts = data.gifts.every((p) => KINDS.every((k) => p[k].done || !p[k].participating))
   const seedCommits = bootstrap.data?.seedCommits
 
   // /phase 回 409 時附上各種類缺誰
@@ -174,6 +176,8 @@ function Console({ secret, onUnauthorized }: { secret: string; onUnauthorized: (
         </div>
         <ProgressTable status={data} />
       </Card>
+
+      <ParticipationCard status={data} adminPost={adminPost} refresh={refresh} />
 
       <Card className="space-y-3">
         <h2 className="text-lg font-bold">① 開放排序（兩種一起）</h2>
@@ -249,6 +253,78 @@ function Console({ secret, onUnauthorized }: { secret: string; onUnauthorized: (
 }
 
 /**
+ * 逐人勾選參加哪一種（docs/SPEC.md §1.4）。沒勾的那一種，開放排序時不檢查他的描述，
+ * 禮物清單與抽選也不算他。可以改回來，所以不用二次確認；抽選後鎖定。
+ */
+function ParticipationCard({
+  status,
+  adminPost,
+  refresh,
+}: {
+  status: StatusResponse
+  adminPost: <T>(path: string, body?: unknown) => Promise<T>
+  refresh: () => Promise<void>
+}) {
+  const set = useMutation({
+    mutationFn: (v: { personId: string; kind: Kind; participating: boolean }) =>
+      adminPost('/api/admin/participation', v),
+    // 等新狀態回來才解除鎖定，勾選框不會先跳回舊值
+    onSettled: refresh,
+  })
+  const locked = (k: Kind) => status.phases[k] === 'drawing' || status.phases[k] === 'revealed'
+
+  return (
+    <Card className="space-y-3">
+      <h2 className="text-lg font-bold">參加名單</h2>
+      <p className="text-sm text-muted">
+        取消勾選就不參加那一種：不用填描述，也不會被抽到。抽選前都能改，已填的內容會保留，
+        勾回來就恢復。排序中取消的話，他的禮物會從清單隱藏，別人排了的會自動往前遞補。
+      </p>
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="text-left text-muted">
+            <th className="py-1 font-medium">名字</th>
+            {KINDS.map((k) => (
+              <th key={k} className="py-1 text-center font-medium">
+                {KIND_LABEL[k]}（{status.gifts.filter((p) => p[k].participating).length} 人）
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-ink/15">
+          {status.gifts.map((p) => (
+            <tr key={p.personId}>
+              <td className="font-medium">{p.name}</td>
+              {KINDS.map((k) => (
+                <td key={k} className="text-center">
+                  <label className="inline-flex min-h-11 min-w-11 items-center justify-center">
+                    <input
+                      type="checkbox"
+                      className="size-5 accent-accent"
+                      aria-label={`${p.name}參加${KIND_LABEL[k]}`}
+                      checked={p[k].participating}
+                      disabled={locked(k) || set.isPending}
+                      onChange={(e) =>
+                        set.mutate({
+                          personId: p.personId,
+                          kind: k,
+                          participating: e.target.checked,
+                        })
+                      }
+                    />
+                  </label>
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <ErrorText>{set.isError && errorMessage(set.error)}</ErrorText>
+    </Card>
+  )
+}
+
+/**
  * 單一種禮物的抽選與公布。兩種分開抽、分開公布，不限順序 ——
  * 例如可以先抽先公布正常版，跳蚤版的志願序還繼續開著。
  */
@@ -265,7 +341,7 @@ function KindControls({
   status: StatusResponse
   rankDepth: number
   adminPost: <T>(path: string, body?: unknown) => Promise<T>
-  refresh: () => void
+  refresh: () => Promise<void>
 }) {
   const [preview, setPreview] = useState<DrawPreview | null>(null)
   const draw = useMutation({
@@ -280,8 +356,8 @@ function KindControls({
 
   const phase = status.phases[kind]
   const label = KIND_LABEL[kind]
-  const prefsDone = status.prefs.filter((p) => p[kind].done).length
-  const allPrefs = prefsDone === status.total
+  const prefsMissing = status.prefs.filter((p) => p[kind].participating && !p[kind].done).length
+  const allPrefs = prefsMissing === 0
   const step = index === 0 ? '②' : '③'
 
   return (
@@ -309,7 +385,7 @@ function KindControls({
             confirmText={
               allPrefs
                 ? `${label}的志願序會鎖住並開始計算。確定抽選？`
-                : `還有 ${status.total - prefsDone} 人沒交${label}志願序，他們會被當成留空。確定抽選？`
+                : `還有 ${prefsMissing} 人沒交${label}志願序，他們會被當成留空。確定抽選？`
             }
             lit={allPrefs}
             disabled={false}
@@ -376,7 +452,12 @@ function ProgressTable({ status }: { status: StatusResponse }) {
     <div className="space-y-0.5">
       {KINDS.map((k) => (
         <div key={k} className={row?.[k].done ? '' : 'text-muted'}>
-          {KIND_LABEL[k].slice(0, 2)} {row?.[k].done ? `✓ ${formatTime(row[k].updatedAt)}` : '—'}
+          {KIND_LABEL[k].slice(0, 2)}{' '}
+          {row?.[k].participating === false
+            ? '不參加'
+            : row?.[k].done
+              ? `✓ ${formatTime(row[k].updatedAt)}`
+              : '—'}
         </div>
       ))}
     </div>

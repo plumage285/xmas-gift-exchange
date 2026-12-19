@@ -50,7 +50,8 @@ export function ResultPage() {
         <Card className="text-center">
           <Art name="present" className="mx-auto h-24" />
           <p className="mt-2 font-medium">{KIND_LABEL[tab]}還沒公布，再等一下下…</p>
-          {phases[tab] === 'ranking' && (
+          {phases[tab] === 'ranking' &&
+            status.data?.prefs.find((p) => p.personId === personId)?.[tab].participating && (
             <Link to="/rank" className="mt-2 inline-block font-bold underline">
               {KIND_LABEL[tab]}還在排志願序，去排 →
             </Link>
@@ -108,6 +109,14 @@ function ResultView({
           isMe={mine.receiverId === personId}
           rankDepth={result.rankDepth}
         />
+      )}
+      {!mine && viewing !== null && (
+        <Card className="text-center">
+          <p className="font-medium">
+            {viewing === personId ? '你' : roster.find((p) => p.personId === viewing)?.name}
+            沒有參加{KIND_LABEL[result.kind]}的交換
+          </p>
+        </Card>
       )}
 
       <div className="text-center">

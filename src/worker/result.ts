@@ -72,6 +72,8 @@ export function renderResult(args: {
       persons: gifts.map((g) => g.owner_id),
       gifts: gifts.map((g) => g.gift_id),
       ownerOf,
+      // 加入這條規則之前抽的結果沒有這個欄位，當時就是沒有分組
+      groupOf: result.groupOf ?? {},
       rankings,
     },
   }

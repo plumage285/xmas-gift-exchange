@@ -23,7 +23,7 @@ function GiftForm({ personId }: { personId: string }) {
   const lastFlea = useLocal(lastGiftKey(personId, 'flea'))
   const last: Record<Kind, string | null> = { normal: lastNormal, flea: lastFlea }
 
-  const [tab, setTab] = useState<Kind>('normal')
+  const [picked, setPicked] = useState<Kind>('normal')
   // 兩個分頁的輸入都留在這裡，切來切去不會不見；預填上次送出的內容方便修改
   const [drafts, setDrafts] = useState<Drafts>(() => ({
     normal: readLocal(lastGiftKey(personId, 'normal')) ?? '',
@@ -32,7 +32,12 @@ function GiftForm({ personId }: { personId: string }) {
   const [justSent, setJustSent] = useState<Kind[]>([])
 
   const phases = status.data?.phases
-  const open = (k: Kind) => phases === undefined || phases[k] === 'collecting'
+  const me = status.data?.gifts.find((p) => p.personId === personId)
+  /** 管理員可設定某人不參加某一種（§1.4）；那一種的分頁不能點，也不會送出 */
+  const joins = (k: Kind) => me?.[k].participating ?? true
+  const joined = KINDS.filter(joins)
+  const tab = joins(picked) ? picked : (joined[0] ?? picked)
+  const open = (k: Kind) => joins(k) && (phases === undefined || phases[k] === 'collecting')
 
   const trimmed = (k: Kind) => drafts[k].trim()
   const tooLong = (k: Kind) => charCount(trimmed(k)) > DESCR_MAX
@@ -68,7 +73,8 @@ function GiftForm({ personId }: { personId: string }) {
   /** 分頁上的小標記：超過字數 ⚠️、有未送出的修改 •、已送出 ✓ */
   const badges: Partial<Record<Kind, string>> = {}
   for (const k of KINDS) {
-    if (tooLong(k)) badges[k] = '⚠️'
+    if (!joins(k)) badges[k] = '不參加'
+    else if (tooLong(k)) badges[k] = '⚠️'
     else if (toSend.includes(k)) badges[k] = '•'
     else if (last[k] !== null) badges[k] = '✓'
   }
@@ -85,7 +91,12 @@ function GiftForm({ personId }: { personId: string }) {
 
       <Card>
         <form onSubmit={onSubmit}>
-          <KindTabs value={tab} onChange={setTab} badges={badges} />
+          <KindTabs
+            value={tab}
+            onChange={setPicked}
+            badges={badges}
+            disabled={{ normal: !joins('normal'), flea: !joins('flea') }}
+          />
 
           <label htmlFor="descr" className="mt-4 block font-medium">
             你帶的{KIND_LABEL[tab]}禮物是…
@@ -118,9 +129,11 @@ function GiftForm({ personId }: { personId: string }) {
                 ? '送出'
                 : `送出${kindLabels(toSend)}`}
           </button>
-          <p className="mt-2 text-center text-xs text-muted">
-            兩種可以分開寫、分開送；只改一種的話，另一種會保留上次送出的內容。
-          </p>
+          {joined.length > 1 && (
+            <p className="mt-2 text-center text-xs text-muted">
+              兩種可以分開寫、分開送；只改一種的話，另一種會保留上次送出的內容。
+            </p>
+          )}
           {justSent.length > 0 && !submit.isPending && (
             <p className="mt-2 text-center font-medium">✅ 收到{kindLabels(justSent)}了！</p>
           )}
@@ -128,7 +141,13 @@ function GiftForm({ personId }: { personId: string }) {
             {invalid.length > 0 && `${kindLabels(invalid)}超過 ${DESCR_MAX} 個字了`}
           </ErrorText>
           <ErrorText>{submit.isError && errorMessage(submit.error)}</ErrorText>
-          {!open(tab) && <ErrorText>{KIND_LABEL[tab]}描述已經截止，不能再修改了</ErrorText>}
+          {!open(tab) && (
+            <ErrorText>
+              {joins(tab)
+                ? `${KIND_LABEL[tab]}描述已經截止，不能再修改了`
+                : '這個身分沒有參加禮物交換'}
+            </ErrorText>
+          )}
         </form>
 
         <Divider />
@@ -136,7 +155,7 @@ function GiftForm({ personId }: { personId: string }) {
         <div className="text-sm">
           <p className="font-medium">我上次提交的內容</p>
           <dl className="mt-1 space-y-1">
-            {KINDS.map((k) => (
+            {joined.map((k) => (
               <div key={k} className="rounded-xl bg-ink/5 px-3 py-2">
                 <dt className="text-xs text-muted">{KIND_LABEL[k]}</dt>
                 <dd className="break-words">

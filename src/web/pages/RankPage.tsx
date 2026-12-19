@@ -48,13 +48,18 @@ function RankForm({ personId }: { personId: string }) {
     flea: useGifts('flea', phases !== undefined && phases.flea !== 'collecting'),
   }
   const rankDepth = bootstrap.data?.rankDepth ?? 8
-  const openKinds = phases ? kindsIn(phases, 'ranking') : []
+  const me = status.data?.prefs.find((p) => p.personId === personId)
+  /** 管理員可設定某人不參加某一種（§1.4）；那一種的分頁不能點，也不會送出 */
+  const joins = (k: Kind) => me?.[k].participating ?? true
+  const rankingKinds = phases ? kindsIn(phases, 'ranking') : []
+  const openKinds = rankingKinds.filter(joins)
 
   const [drafts, setDrafts] = useState<Drafts>(() => ({
     normal: readDraft(personId, 'normal'),
     flea: readDraft(personId, 'flea'),
   }))
-  const [tab, setTab] = useState<Kind>('normal')
+  const [picked, setPicked] = useState<Kind>('normal')
+  const tab = joins(picked) ? picked : (KINDS.find(joins) ?? picked)
   // 看過的分頁。送出時若有還能排、卻從沒打開過的那種，先提醒一下（可能只是忘了）
   const [viewed, setViewed] = useState<ReadonlySet<Kind>>(() => new Set<Kind>(['normal']))
   const [confirming, setConfirming] = useState<Kind[] | null>(null)
@@ -65,7 +70,7 @@ function RankForm({ personId }: { personId: string }) {
   }, [personId, drafts])
 
   const switchTab = (k: Kind) => {
-    setTab(k)
+    setPicked(k)
     setViewed((v) => new Set([...v, k]))
     setConfirming(null)
   }
@@ -78,8 +83,7 @@ function RankForm({ personId }: { personId: string }) {
     return drafts[k].filter((id) => ids.has(id)).slice(0, rankDepth)
   }
 
-  const myDone = (k: Kind) =>
-    status.data?.prefs.find((p) => p.personId === personId)?.[k].done ?? false
+  const myDone = (k: Kind) => me?.[k].done ?? false
 
   const submit = useMutation({
     mutationFn: (rankings: Partial<Drafts>) => postJson('/api/prefs', { personId, rankings }),
@@ -97,13 +101,13 @@ function RankForm({ personId }: { personId: string }) {
 
   const onDone = () => {
     const unseen = openKinds.filter(
-      (k) => !viewed.has(k) && rankingOf(k).length === 0 && !myDone(k),
+      (k) => k !== tab && !viewed.has(k) && rankingOf(k).length === 0 && !myDone(k),
     )
     if (unseen.length > 0) setConfirming(unseen)
     else send()
   }
 
-  if (phases && openKinds.length === 0 && kindsIn(phases, 'collecting').length > 0) {
+  if (phases && rankingKinds.length === 0 && kindsIn(phases, 'collecting').length > 0) {
     return (
       <Card className="mt-4">
         <p>還在收禮物描述，等管理員開放排序後才能挑。</p>
@@ -111,9 +115,18 @@ function RankForm({ personId }: { personId: string }) {
     )
   }
 
+  if (me && !KINDS.some(joins)) {
+    return (
+      <Card className="mt-4">
+        <p>這個身分沒有參加禮物交換，不用排志願序。</p>
+      </Card>
+    )
+  }
+
   const badges: Partial<Record<Kind, string>> = {}
   for (const k of KINDS) {
-    if (phases && phases[k] !== 'ranking') badges[k] = '已截止'
+    if (!joins(k)) badges[k] = '不參加'
+    else if (phases && phases[k] !== 'ranking') badges[k] = '已截止'
     else if (myDone(k)) badges[k] = '✓'
     else if (rankingOf(k).length > 0) badges[k] = `(${rankingOf(k).length})`
   }
@@ -134,7 +147,12 @@ function RankForm({ personId }: { personId: string }) {
         </p>
       )}
 
-      <KindTabs value={tab} onChange={switchTab} badges={badges} />
+      <KindTabs
+        value={tab}
+        onChange={switchTab}
+        badges={badges}
+        disabled={{ normal: !joins('normal'), flea: !joins('flea') }}
+      />
 
       <Card>
         {phases && phases[tab] !== 'ranking' ? (
@@ -208,11 +226,11 @@ function RankForm({ personId }: { personId: string }) {
         )}
       </Card>
 
-      {status.data && openKinds.length > 0 && (
+      {status.data && rankingKinds.length > 0 && (
         <Card>
           <KindPending
             progress={status.data.prefs}
-            kinds={openKinds}
+            kinds={rankingKinds}
             label="已交志願序"
             verb="排"
             allDone="大家都排好了，等管理員抽選"

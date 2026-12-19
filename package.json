@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "postinstall": "node scripts/ensure-roster.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.web.json",
@@ -15,7 +16,7 @@
     "build": "vite build",
     "db:migrate": "wrangler d1 migrations apply xmas-gift-exchange --remote",
     "db:migrate:local": "wrangler d1 migrations apply xmas-gift-exchange --local",
-    "deploy": "vite build && wrangler deploy"
+    "deploy": "node scripts/ensure-roster.mjs --deploy && vite build && wrangler deploy"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.13.0",

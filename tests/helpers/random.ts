@@ -11,6 +11,8 @@ export type RandomInputOptions = {
   rankDepth?: number
   /** 讓志願序刻意混入自己的禮物 / 重複項，用來測 sanitize */
   dirty?: boolean
+  /** 同一人的身分分組，用索引表示：[[0, 1]] = 第 0、1 人是同一人 */
+  groups?: number[][]
 }
 
 /**
@@ -18,7 +20,7 @@ export type RandomInputOptions = {
  * 但 allocator 內部會依 seed 重新洗牌，所以不會造成索引上的巧合。
  */
 export function randomInput(seed: string, opts: RandomInputOptions): AllocatorInput {
-  const { n, fillRatio, rankDepth = 8, dirty = false } = opts
+  const { n, fillRatio, rankDepth = 8, dirty = false, groups = [] } = opts
   const rng: Rng = makeRng(`gen:${seed}`)
 
   const persons = Array.from({ length: n }, (_, i) => personId(i))
@@ -44,5 +46,10 @@ export function randomInput(seed: string, opts: RandomInputOptions): AllocatorIn
     rankings[p] = list
   })
 
-  return { persons, gifts, ownerOf, rankings, rankDepth, seed }
+  const groupOf: Record<PersonId, string> = {}
+  for (const group of groups) {
+    for (const i of group) groupOf[personId(i)] = personId(group[0] as number)
+  }
+
+  return { persons, gifts, ownerOf, groupOf, rankings, rankDepth, seed }
 }

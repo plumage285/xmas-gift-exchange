@@ -46,13 +46,79 @@ export async function readSeedCommits(db: D1Database): Promise<Record<Kind, stri
   return { normal: normal ?? null, flea: flea ?? null }
 }
 
-/** 不給 kind 就回傳兩種的全部禮物 */
+/**
+ * 「不參加」用 state 表的 `excluded:<kind>:<personId>` 記錄，有這個 key 就是不參加。
+ * 一人一種一個 key，切換是單一敘述，不會有 read-modify-write 競態。
+ */
+const excludedKey = (kind: Kind, personId: string): string => `excluded:${kind}:${personId}`
+
+export async function listExcluded(db: D1Database): Promise<Record<Kind, Set<string>>> {
+  const { results } = await db
+    .prepare(`SELECT k FROM state WHERE k LIKE 'excluded:%'`)
+    .all<{ k: string }>()
+  const keys = new Set(results.map((r) => r.k))
+  const of = (kind: Kind): Set<string> => {
+    const prefix = excludedKey(kind, '')
+    return new Set([...keys].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length)))
+  }
+  return { normal: of('normal'), flea: of('flea') }
+}
+
+/**
+ * 設定某人是否參加某一種。抽選前（collecting、ranking）才會生效，條件寫在同一道 SQL 裡。
+ * ranking 時不能再填描述，所以那時要加回來的人必須已經有描述，否則他沒有禮物可以換。
+ */
+export async function setParticipation(
+  db: D1Database,
+  kind: Kind,
+  personId: string,
+  participating: boolean,
+): Promise<void> {
+  const key = excludedKey(kind, personId)
+  const phaseKey = `phase:${kind}`
+  const stmt = participating
+    ? db
+        .prepare(
+          `DELETE FROM state WHERE k = ?1 AND (
+             EXISTS (SELECT 1 FROM state WHERE k = ?2 AND v = 'collecting')
+             OR (
+               EXISTS (SELECT 1 FROM state WHERE k = ?2 AND v = 'ranking')
+               AND EXISTS (SELECT 1 FROM gifts WHERE owner_id = ?3 AND kind = ?4)
+             )
+           )`,
+        )
+        .bind(key, phaseKey, personId, kind)
+    : db
+        .prepare(
+          `INSERT OR IGNORE INTO state (k, v) SELECT ?1, '1'
+           WHERE EXISTS (SELECT 1 FROM state WHERE k = ?2 AND v IN ('collecting', 'ranking'))`,
+        )
+        .bind(key, phaseKey)
+  await stmt.run()
+}
+
+/** 某一種的所有 giftId，**含不參加者的**。只用來驗證志願序裡的 id 是真的 */
+export async function listAllGiftIds(db: D1Database, kind: Kind): Promise<Set<string>> {
+  const { results } = await db
+    .prepare('SELECT gift_id FROM gifts WHERE kind = ?')
+    .bind(kind)
+    .all<{ gift_id: string }>()
+  return new Set(results.map((r) => r.gift_id))
+}
+
+/**
+ * 不給 kind 就回傳兩種的全部禮物。**不參加者的禮物一律不回傳**（資料庫裡仍保留）——
+ * 禮物清單、抽選與公布都經過這裡，排除規則只寫在這一處。
+ */
 export async function listGifts(db: D1Database, kind?: Kind): Promise<GiftRow[]> {
-  const sql = 'SELECT gift_id, owner_id, kind, descr, updated_at FROM gifts'
+  const sql = `SELECT gift_id, owner_id, kind, descr, updated_at FROM gifts
+    WHERE NOT EXISTS (
+      SELECT 1 FROM state WHERE k = 'excluded:' || gifts.kind || ':' || gifts.owner_id
+    )`
   const stmt =
     kind === undefined
       ? db.prepare(`${sql} ORDER BY gift_id`)
-      : db.prepare(`${sql} WHERE kind = ? ORDER BY gift_id`).bind(kind)
+      : db.prepare(`${sql} AND kind = ? ORDER BY gift_id`).bind(kind)
   return (await stmt.all<GiftRow>()).results
 }
 

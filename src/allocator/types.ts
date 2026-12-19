@@ -20,6 +20,11 @@ export type AllocatorInput = {
   /** giftId -> 帶來這份禮物的人。必須是 gifts 到 persons 的雙射 */
   ownerOf: Readonly<Record<GiftId, PersonId>>
   /**
+   * personId -> 組別 key。同組的身分是同一個人，互相不能拿到對方的禮物。
+   * 沒列出的人自成一組，所以省略時就只禁止拿自己帶的那份。
+   */
+  groupOf?: Readonly<Record<PersonId, string>>
+  /**
    * personId -> 志願序（index 0 為第一志願）。
    * 允許缺漏、空陣列、含自己的禮物、含重複、含不存在的 giftId —— 一律會被 sanitize。
    */
@@ -41,6 +46,8 @@ export type Contested = {
 export type AllocationResult = {
   algorithm: Algorithm
   seed: string
+  /** 抽選當下採用的同一人分組（原樣存下來，名單日後改了仍能重算驗證） */
+  groupOf: Record<PersonId, string>
   /**
    * 這組解是怎麼從「所有同樣好的解」裡選出來的。
    * 正常情況恆為 'uniform'；'deterministic' 表示 tight 子圖規模超過上限而退回

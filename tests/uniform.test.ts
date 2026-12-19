@@ -208,3 +208,12 @@ function componentsOf(input: AllocatorInput): ReturnType<typeof tightComponents>
   const { u, v } = hungarian(problem.n, cost)
   return tightComponents(problem.n, tightAdjacency(problem.n, cost, u, v))
 }
+
+describe('有同一人分組時的均勻抽樣', () => {
+  it.each([0, 0.5, 1])('支撐集仍等於暴力枚舉，fillRatio=%s', (fillRatio) => {
+    const input = randomInput(`same-support-${fillRatio}`, { n: 5, fillRatio, groups: [[0, 1]] })
+    const expected = bruteForceOptimalKeys(input)
+    expect(allocate(input).optimalCount).toBe(expected.length)
+    expect([...tally(input, Math.max(400, expected.length * 40)).keys()].sort()).toEqual(expected)
+  })
+})

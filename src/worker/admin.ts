@@ -7,6 +7,7 @@ import {
   advancePhaseStmt,
   insertStateIfAbsent,
   insertStateIfAbsentStmt,
+  listExcluded,
   listGifts,
   listPrefs,
   parseRanking,
@@ -14,11 +15,12 @@ import {
   readPhases,
   readSeedCommits,
   readStateValue,
+  setParticipation,
 } from './db.js'
-import { buildAllocatorInput, runAllocation } from './draw.js'
+import { buildAllocatorInput, infeasibleReason, runAllocation } from './draw.js'
 import { ApiError, type AppEnv } from './env.js'
 import { isPhase, isNextPhase } from './phase.js'
-import { readJsonBody, requireKind } from './validate.js'
+import { readJsonBody, requireKind, requireRosterPerson } from './validate.js'
 
 const hex = (bytes: Uint8Array): string =>
   [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
@@ -78,10 +80,33 @@ async function seedWrites(db: D1Database, kind: Kind): Promise<D1PreparedStateme
   ]
 }
 
-/** 誰還沒交某一種禮物的描述（顯示名） */
-function missingNames(owners: ReadonlySet<string>): string[] {
-  return ROSTER.filter((p) => !owners.has(p.id)).map((p) => p.name)
-}
+/**
+ * 設定某人是否參加某一種（`{ personId, kind, participating }`，docs/SPEC.md §1.4）。
+ *
+ * 抽選前都能改（臨時不能來的人要能移除）。描述與志願序都留在資料庫，只是不列入：
+ * 禮物清單不顯示他的，別人排了他的禮物也會在抽選時移除、後面的順位遞補。改回參加就恢復。
+ */
+admin.post('/participation', async (c) => {
+  const body = await readJsonBody(c.req.raw)
+  const personId = requireRosterPerson(body['personId'])
+  const kind = requireKind(body['kind'])
+  const participating = body['participating']
+  if (typeof participating !== 'boolean') throw new ApiError(400, 'participating 必須是布林值')
+
+  await setParticipation(c.env.DB, kind, personId, participating)
+  // 寫入本身帶階段條件；讀回來確認真的生效，沒生效就是已經截止
+  const excluded = await listExcluded(c.env.DB)
+  if (excluded[kind].has(personId) === participating) {
+    const phase = await readPhase(c.env.DB, kind)
+    throw new ApiError(
+      409,
+      phase === 'ranking'
+        ? `${personName(personId)}還沒填${KIND_LABEL[kind]}的描述，排序階段不能加入`
+        : `${KIND_LABEL[kind]}已經抽選，不能再調整參加名單`,
+    )
+  }
+  return c.json({ personId, kind, participating })
+})
 
 /**
  * 提早產生 seed 並公開 sha256(seed)（docs/SPEC.md §8），還在 collecting 的每一種各一份。
@@ -108,7 +133,8 @@ admin.post('/commit-seed', async (c) => {
 })
 
 /**
- * 推進階段。這裡只處理 `collecting -> ranking`，**兩種禮物一起開放**；
+ * 推進階段。這裡只處理 `collecting -> ranking`，**兩種禮物一起開放**，
+ * 不參加某一種的人不檢查那一種的描述；
  * `drawing` 只能由 /draw 進入（否則會出現沒有結果的 drawing），
  * `revealed` 只能由 /reveal 進入。
  *
@@ -137,10 +163,15 @@ admin.post('/phase', async (c) => {
     )
   }
 
-  const gifts = await listGifts(c.env.DB)
+  const [gifts, excluded] = await Promise.all([listGifts(c.env.DB), listExcluded(c.env.DB)])
   const missing: Partial<Record<Kind, string[]>> = {}
   for (const k of kinds) {
-    const names = missingNames(new Set(gifts.filter((g) => g.kind === k).map((g) => g.owner_id)))
+    const participants = ROSTER.filter((p) => !excluded[k].has(p.id))
+    // 排不出結果的名單不能放行：之後 /draw 會失敗，而階段又回不去
+    const reason = infeasibleReason(participants.map((p) => p.id))
+    if (reason !== null) throw new ApiError(409, `${KIND_LABEL[k]}：${reason}`)
+    const owners = new Set(gifts.filter((g) => g.kind === k).map((g) => g.owner_id))
+    const names = participants.filter((p) => !owners.has(p.id)).map((p) => p.name)
     if (names.length > 0) missing[k] = names
   }
   if (Object.keys(missing).length > 0) {
@@ -206,10 +237,8 @@ admin.post('/draw', async (c) => {
   const seed = await readStateValue(db, `seed:${kind}`)
   if (seed === null) throw new ApiError(409, '還沒有 seed，請先執行 commit-seed')
 
-  const gifts = await listGifts(db, kind)
-  if (gifts.length < 2) {
-    throw new ApiError(400, `至少要有 2 份禮物才能抽選（目前 ${gifts.length} 份）`)
-  }
+  const reason = infeasibleReason((await listGifts(db, kind)).map((g) => g.owner_id))
+  if (reason !== null) throw new ApiError(400, `${KIND_LABEL[kind]}：${reason}`)
 
   if (phase === 'ranking') {
     await advancePhase(db, kind, 'ranking', 'drawing')
@@ -217,7 +246,8 @@ admin.post('/draw', async (c) => {
   }
   if (phase !== 'drawing') throw new ApiError(409, `階段異常：${phase}`)
 
-  const input = await buildAllocatorInput(db, kind, gifts, seed)
+  // 推進到 drawing 之後參加名單才鎖定，所以要重讀一次，不能用上面檢查時讀的那份
+  const input = await buildAllocatorInput(db, kind, await listGifts(db, kind), seed)
   const result = runAllocation(input)
 
   if (!(await insertStateIfAbsent(db, `result:${kind}`, JSON.stringify(result)))) {

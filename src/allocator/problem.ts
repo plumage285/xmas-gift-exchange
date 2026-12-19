@@ -1,7 +1,8 @@
+import { findOversizedGroup, groupKey } from './groups.js'
 import { makeRng, shuffle, type Rng } from './prng.js'
 import type { AllocatorInput, GiftId, PersonId } from './types.js'
 
-/** rank 矩陣中代表「這條邊被禁止」（= 自己帶的禮物） */
+/** rank 矩陣中代表「這條邊被禁止」（= 自己帶的、或同一人另一個身分帶的禮物） */
 export const FORBIDDEN = -1
 
 /**
@@ -50,6 +51,11 @@ export function buildProblem(input: AllocatorInput): Problem {
   if (new Set(input.persons).size !== n) throw new Error('persons 含有重複 id')
   if (new Set(input.gifts).size !== n) throw new Error('gifts 含有重複 id')
 
+  const oversized = findOversizedGroup(input.persons, input.groupOf)
+  if (oversized !== null) {
+    throw new Error(`同一人的身分超過總數的一半，排不出結果：${oversized.join('、')}`)
+  }
+
   const rng = makeRng(seed)
   const persons = shuffle(input.persons, rng)
   const gifts = shuffle(input.gifts, rng)
@@ -78,22 +84,25 @@ export function buildProblem(input: AllocatorInput): Problem {
 
   const unranked = rankDepth + 1
   const rank = new Int32Array(n * n).fill(unranked)
+  const groups = persons.map((p) => groupKey(input.groupOf, p))
   for (let p = 0; p < n; p++) {
-    rank[p * n + (ownGiftIdx[p] as number)] = FORBIDDEN
+    for (let g = 0; g < n; g++) {
+      // 自己必定與自己同組，所以「不能拿自己的」是這條規則的特例
+      if (groups[p] === groups[ownerIdx[g] as number]) rank[p * n + g] = FORBIDDEN
+    }
   }
 
   const prefs: number[][] = []
   for (let p = 0; p < n; p++) {
     const personId = persons[p] as PersonId
     const raw = input.rankings[personId] ?? []
-    const own = ownGiftIdx[p] as number
     const seen = new Set<number>()
     const list: number[] = []
     for (const giftId of raw) {
       if (list.length >= rankDepth) break
       const g = giftIdx.get(giftId)
       if (g === undefined) continue // 不存在的 giftId（例如有人中途退出）
-      if (g === own) continue // 自己帶的禮物
+      if (rank[p * n + g] === FORBIDDEN) continue // 自己或同一人帶的禮物
       if (seen.has(g)) continue // 重複
       seen.add(g)
       list.push(g)

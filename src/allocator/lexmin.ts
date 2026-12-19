@@ -62,7 +62,7 @@ export function lexminCostMatrix(problem: Problem): { cost: Float64Array; kStar:
   const { n, rank, unranked } = problem
 
   // ── 步驟 1：求 k*（最倒楣的人的志願序）──────────────────────────
-  // n >= 2 時 k = unranked 必定可行（完全二分圖扣掉一組完美匹配必有 derangement），
+  // k = unranked 必定可行（buildProblem 已擋掉過大的同一人分組，見 groups.ts），
   // 所以迴圈保證終止。
   let kStar = -1
   for (let k = 1; k <= unranked; k++) {

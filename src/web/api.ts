@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import {
   KIND_LABEL,
   KINDS,
@@ -77,14 +77,21 @@ export type GiftItem = { giftId: string; descr: string; ownerName?: string }
 
 /**
  * 匿名禮物清單。伺服器每次請求都重新打亂順序，所以**不輪詢**：
- * 每 3 秒洗牌一次，使用者正在挑的清單會跳來跳去。ranking 階段描述已凍結，抓一次就夠。
+ * 每 3 秒洗牌一次，使用者正在挑的清單會跳來跳去。ranking 階段描述已凍結，
+ * 只有管理員調整參加名單時內容才會變，所以把名單放進 key，變了才重抓。
  */
 export function useGifts(kind: Kind, enabled: boolean) {
+  const joined = useStatus()
+    .data?.gifts.filter((p) => p[kind].participating)
+    .map((p) => p.personId)
+    .join(',')
   return useQuery({
-    queryKey: ['gifts', kind],
+    queryKey: ['gifts', kind, joined],
     queryFn: () => api<GiftItem[]>(`/api/gifts?kind=${kind}`),
     enabled,
     staleTime: Infinity,
+    // 重抓期間先顯示舊清單，不要閃回載入中
+    placeholderData: keepPreviousData,
   })
 }
 

@@ -1,8 +1,20 @@
-import { allocate, type AllocationResult, type AllocatorInput } from '../allocator/index.js'
-import { RANK_DEPTH } from '../config/roster.js'
+import { allocate, findOversizedGroup, type AllocationResult, type AllocatorInput } from '../allocator/index.js'
+import { personName, RANK_DEPTH, samePersonGroups } from '../config/roster.js'
 import type { Kind } from '../shared/api.js'
 import { listPrefs, parseRanking, type GiftRow } from './db.js'
 import { ApiError } from './env.js'
+
+/**
+ * 這些人排得出結果嗎？排不出就回傳原因。開放排序與抽選前都要先問 ——
+ * 階段只能往前，推進之後才發現排不出來就回不去了。
+ */
+export function infeasibleReason(persons: readonly string[]): string | null {
+  if (persons.length < 2) return `至少要有 2 個人參加（目前 ${persons.length} 人）`
+  const group = findOversizedGroup(persons, samePersonGroups(persons))
+  if (group === null) return null
+  const names = group.map((id) => personName(id) ?? id).join('、')
+  return `${names}是同一人，不能超過參加身分的一半（目前 ${group.length}/${persons.length}），不然排不出結果`
+}
 
 /**
  * 從 D1 組出某一種禮物的演算法輸入。兩種禮物是兩場獨立的分配，
@@ -18,10 +30,6 @@ export async function buildAllocatorInput(
   gifts: readonly GiftRow[],
   seed: string,
 ): Promise<AllocatorInput> {
-  if (gifts.length < 2) {
-    throw new ApiError(400, `至少要有 2 份禮物才能抽選（目前 ${gifts.length} 份）`)
-  }
-
   const persons = gifts.map((g) => g.owner_id)
   const giftIds = gifts.map((g) => g.gift_id)
   const ownerOf: Record<string, string> = {}
@@ -34,7 +42,15 @@ export async function buildAllocatorInput(
     if (personSet.has(row.person_id)) rankings[row.person_id] = parseRanking(row.ranking)
   }
 
-  return { persons, gifts: giftIds, ownerOf, rankings, rankDepth: RANK_DEPTH, seed }
+  return {
+    persons,
+    gifts: giftIds,
+    ownerOf,
+    groupOf: samePersonGroups(persons),
+    rankings,
+    rankDepth: RANK_DEPTH,
+    seed,
+  }
 }
 
 export function runAllocation(input: AllocatorInput): AllocationResult {

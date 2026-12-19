@@ -26,6 +26,8 @@ export const DESCR_MIN = 1
 export const DESCR_MAX = 60
 
 export type KindProgress = {
+  /** 管理員可設定某人不參加某一種；不參加的人不列入任何進度與抽選（§1.4） */
+  participating: boolean
   done: boolean
   /** 沒提交過為 null */
   updatedAt: number | null
@@ -88,6 +90,8 @@ export type PublicResult = {
     persons: string[]
     gifts: string[]
     ownerOf: Record<string, string>
+    /** 同一人的身分分組（personId -> 本尊 id），沒有就是空物件 */
+    groupOf: Record<string, string>
     rankings: Record<string, string[]>
   }
 }

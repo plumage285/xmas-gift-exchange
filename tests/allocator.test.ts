@@ -359,3 +359,67 @@ describe('邊界狀況', () => {
     expect(() => allocate({ ...ok, ownerOf: { a: 'A', b: 'A' } })).toThrow(/多於一份禮物/)
   })
 })
+
+describe('同一人的多個身分', () => {
+  const cases = [
+    { n: 4, groups: [[0, 1]] },
+    { n: 4, groups: [[0, 1], [2, 3]] }, // 剛好一半：兩組互換
+    { n: 6, groups: [[0, 1, 2]] }, // 三個身分，剛好一半
+    { n: 7, groups: [[0, 3], [1, 5, 6]] },
+    { n: 12, groups: [[1, 11]] }, // 實際情況
+  ]
+
+  it.each(cases)('n=$n groups=$groups 時不會互相抽到', ({ n, groups }) => {
+    for (let trial = 0; trial < 60; trial++) {
+      const fillRatio = [0, 0.5, 1][trial % 3] as number
+      const input = randomInput(`same-${n}-${trial}`, { n, fillRatio, dirty: true, groups })
+      const result = allocate(input)
+      expect(new Set(Object.values(result.assignment)).size).toBe(n)
+      const key = (p: PersonId) => input.groupOf?.[p] ?? p
+      for (const [p, g] of Object.entries(result.assignment)) {
+        expect(key(input.ownerOf[g] as PersonId)).not.toBe(key(p))
+      }
+    }
+  })
+
+  it('即使互相排第一志願也不會拿到，而且該志願會被略過', () => {
+    const base = randomInput('mutual', { n: 6, fillRatio: 0, groups: [[0, 1]] })
+    const input: AllocatorInput = {
+      ...base,
+      rankings: {
+        [personId(0)]: [giftId(1), giftId(2)],
+        [personId(1)]: [giftId(0), giftId(3)],
+      },
+    }
+    const result = allocate(input)
+    expect(result.assignment[personId(0)]).toBe(giftId(2))
+    expect(result.assignment[personId(1)]).toBe(giftId(3))
+    expect(result.rankOf[personId(0)]).toBe(1)
+    // 沒有分組時本來會互換，證明上面不是碰巧
+    const ungrouped = allocate({ ...input, groupOf: {} })
+    expect(ungrouped.assignment[personId(0)]).toBe(giftId(1))
+  })
+
+  it('加上限制後仍是字典序最佳解', () => {
+    for (let trial = 0; trial < 40; trial++) {
+      const input = randomInput(`same-opt-${trial}`, { n: 6, fillRatio: 0.8, groups: [[0, 4]] })
+      const result = allocate(input)
+      expect(
+        compareRankVectors(
+          histogramToVector(result.rankHistogram, input.rankDepth),
+          bruteForceBestVector(buildProblem(input)),
+        ),
+      ).toBe(0)
+    }
+  })
+
+  it('同一人超過一半時明確拋錯', () => {
+    const input = randomInput('too-many', { n: 5, fillRatio: 0, groups: [[0, 1, 2]] })
+    expect(() => allocate(input)).toThrow(/同一人/)
+  })
+
+  it('分組會存進結果', () => {
+    const input = randomInput('stored', { n: 5, fillRatio: 0, groups: [[0, 1]] })
+    expect(allocate(input).groupOf).toEqual(input.groupOf)
+  })
+})

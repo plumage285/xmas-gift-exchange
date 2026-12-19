@@ -18,16 +18,17 @@ function progressFor(status: StatusResponse | undefined): Map<string, string> | 
 
   return new Map(
     rows.map((p) => {
-      const done = kinds.filter((k) => p[k].done).length
-      const label =
-        done === kinds.length ? '✓ 已交' : done === 0 ? '未交' : `${done}/${kinds.length}`
+      const mine = kinds.filter((k) => p[k].participating)
+      if (mine.length === 0) return [p.personId, '不參加']
+      const done = mine.filter((k) => p[k].done).length
+      const label = done === mine.length ? '✓ 已交' : done === 0 ? '未交' : `${done}/${mine.length}`
       return [p.personId, label]
     }),
   )
 }
 
 /**
- * 常駐 header：`你是 阿德 ▾`（docs/SPEC.md §3）。
+ * 常駐 header：`你是 小明 ▾`（docs/SPEC.md §3）。
  *
  * 切換身分是常態功能不是例外 —— 長輩的手機常由別人代為操作。
  * 選單列出全員、勾出目前身分、標示已填／未填，並提供「切回自己」。

@@ -11,6 +11,8 @@ import {
 } from '../shared/api.js'
 import { admin } from './admin.js'
 import {
+  listAllGiftIds,
+  listExcluded,
   listGifts,
   listPrefs,
   parseRanking,
@@ -85,6 +87,7 @@ app.post('/api/gift', async (c) => {
   const body = await readJsonBody(c.req.raw)
   const personId = requireRosterPerson(body['personId'])
   const descrs = requireKindMap(body['descrs'], 'descrs')
+  const excluded = await listExcluded(c.env.DB)
 
   const now = Date.now()
   const writes: D1PreparedStatement[] = []
@@ -93,6 +96,9 @@ app.post('/api/gift', async (c) => {
     const phase = await readPhase(c.env.DB, kind)
     if (phase !== 'collecting') {
       throw new ApiError(403, `${KIND_LABEL[kind]}已經截止，不能再修改禮物描述`)
+    }
+    if (excluded[kind].has(personId)) {
+      throw new ApiError(403, `${personName(personId)}沒有參加${KIND_LABEL[kind]}`)
     }
     const descr = requireDescr(descrs[kind])
     // gift_id 必須隨機：由 owner_id 衍生或用遞增序號都會讓提交順序洩漏主人（§1.2）
@@ -111,6 +117,7 @@ app.post('/api/prefs', async (c) => {
   const body = await readJsonBody(c.req.raw)
   const personId = requireRosterPerson(body['personId'])
   const rankings = requireKindMap(body['rankings'], 'rankings')
+  const excluded = await listExcluded(c.env.DB)
 
   const now = Date.now()
   const writes: D1PreparedStatement[] = []
@@ -121,8 +128,11 @@ app.post('/api/prefs', async (c) => {
     if (phase !== 'ranking') {
       throw new ApiError(403, `${KIND_LABEL[kind]}現在不能修改志願序（${phase}）`)
     }
-    const known = new Set((await listGifts(c.env.DB, kind)).map((g) => g.gift_id))
-    const ranking = requireRanking(rankings[kind], known)
+    if (excluded[kind].has(personId)) {
+      throw new ApiError(403, `${personName(personId)}沒有參加${KIND_LABEL[kind]}`)
+    }
+    // 含不參加者的禮物：名單可能在送出前一刻才改，照收，抽選時再移除並遞補
+    const ranking = requireRanking(rankings[kind], await listAllGiftIds(c.env.DB, kind))
     counts[kind] = ranking.length
     writes.push(upsertPrefsStmt(c.env.DB, { personId, kind, ranking, now }))
   }
@@ -139,10 +149,11 @@ app.post('/api/prefs', async (c) => {
  * **只回 done 與 updatedAt，絕不含任何描述內容或志願序內容**（docs/SPEC.md §3）。
  */
 app.get('/api/status', async (c) => {
-  const [phases, gifts, prefs] = await Promise.all([
+  const [phases, gifts, prefs, excluded] = await Promise.all([
     readPhases(c.env.DB),
     listGifts(c.env.DB),
     listPrefs(c.env.DB),
+    listExcluded(c.env.DB),
   ])
 
   // 以 ROSTER 為基準展開，缺席者也要有一列（done: false），前端才列得出「還沒填：誰」
@@ -152,7 +163,7 @@ app.get('/api/status', async (c) => {
     const at = new Map(rows.map((r) => [`${r.person}:${r.kind}`, r.updatedAt]))
     const one = (personId: string, kind: Kind): KindProgress => {
       const updatedAt = at.get(`${personId}:${kind}`) ?? null
-      return { done: updatedAt !== null, updatedAt }
+      return { participating: !excluded[kind].has(personId), done: updatedAt !== null, updatedAt }
     }
     return ROSTER.map((p) => ({
       personId: p.id,
@@ -185,8 +196,14 @@ app.get('/api/result', async (c) => {
     listPrefs(c.env.DB, kind),
     readStateValue(c.env.DB, `seed_commit:${kind}`),
   ])
+  // 公布的志願序與抽選時用的一致：只有參加的人，且不參加者的禮物已移除、後面的順位遞補
+  const owners = new Set(gifts.map((g) => g.owner_id))
+  const giftIds = new Set(gifts.map((g) => g.gift_id))
   const rankings: Record<string, string[]> = {}
-  for (const row of prefRows) rankings[row.person_id] = parseRanking(row.ranking)
+  for (const row of prefRows) {
+    if (!owners.has(row.person_id)) continue
+    rankings[row.person_id] = parseRanking(row.ranking).filter((id) => giftIds.has(id))
+  }
 
   return c.json(
     renderResult({

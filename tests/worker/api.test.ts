@@ -377,14 +377,15 @@ describe('GET /api/status', () => {
     for (const row of [...body.gifts, ...body.prefs]) {
       expect(Object.keys(row).sort()).toEqual(['flea', 'name', 'normal', 'personId'])
       for (const k of ['normal', 'flea'] as const) {
-        expect(Object.keys(row[k]).sort()).toEqual(['done', 'updatedAt'])
+        expect(Object.keys(row[k]).sort()).toEqual(['done', 'participating', 'updatedAt'])
       }
     }
 
     const mine = body.gifts.find((g) => g.personId === someone)!
     expect(mine.normal).toMatchObject({ done: true, updatedAt: expect.any(Number) })
-    expect(mine.flea).toEqual({ done: false, updatedAt: null })
+    expect(mine.flea).toEqual({ participating: true, done: false, updatedAt: null })
     expect(body.gifts.find((g) => g.personId === other)!.normal).toEqual({
+      participating: true,
       done: false,
       updatedAt: null,
     })
@@ -399,6 +400,7 @@ describe('管理端點授權', () => {
   it.each([
     ['POST', '/api/admin/commit-seed'],
     ['POST', '/api/admin/phase'],
+    ['POST', '/api/admin/participation'],
     ['GET', '/api/admin/prefs'],
     ['POST', '/api/admin/draw'],
     ['POST', '/api/admin/reveal'],
@@ -517,6 +519,185 @@ describe('POST /api/admin/phase', () => {
     await enterRanking()
     const res = await postJson('/api/admin/phase', { to: 'ranking' }, ADMIN_HEADERS)
     expect(res.status).toBe(409)
+  })
+})
+
+describe('POST /api/admin/participation', () => {
+  const setIn = (personId: string, kind: Kind, participating: unknown) =>
+    postJson('/api/admin/participation', { personId, kind, participating }, ADMIN_HEADERS)
+  const openRanking = () => postJson('/api/admin/phase', { to: 'ranking' }, ADMIN_HEADERS)
+
+  it('不參加跳蚤版的人沒填跳蚤版，仍可開放排序', async () => {
+    for (const [i, p] of ROSTER.entries()) {
+      await postGift(p.id, 'normal', descrFor(i, 'normal'))
+      if (p.id !== someone) await postGift(p.id, 'flea', descrFor(i, 'flea'))
+    }
+    expect((await openRanking()).status).toBe(409)
+    expect((await setIn(someone, 'flea', false)).status).toBe(200)
+    expect((await openRanking()).status).toBe(200)
+
+    expect(await listGifts('normal')).toHaveLength(N)
+    expect(await listGifts('flea')).toHaveLength(N - 1)
+  })
+
+  it('只影響那一種；不參加的那種不能填也不能排，抽選不會算到他', async () => {
+    await submitAllGifts()
+    await setIn(someone, 'flea', false)
+    expect((await postGift(someone, 'flea', '不該收')).status).toBe(403)
+    expect((await postGift(someone, 'normal', descrFor(0))).status).toBe(200)
+
+    await openRanking()
+    // 先前填過的描述也不會出現在禮物池
+    expect((await listGifts('flea')).map((g) => g.descr)).not.toContain(descrFor(0, 'flea'))
+    expect((await postPrefs(someone, 'flea', [])).status).toBe(403)
+    expect((await postPrefs(someone, 'normal', [])).status).toBe(200)
+
+    for (const kind of ['normal', 'flea'] as const) {
+      await draw(kind)
+      await reveal(kind)
+    }
+    const flea = await json<PublicResult>(await api('/api/result?kind=flea'))
+    expect(flea.assignment).toHaveLength(N - 1)
+    expect(flea.assignment.some((a) => a.receiverId === someone || a.giverId === someone)).toBe(false)
+    const normal = await json<PublicResult>(await api('/api/result?kind=normal'))
+    expect(normal.assignment).toHaveLength(N)
+  })
+
+  it('改回參加後，先前填的描述恢復', async () => {
+    await postGift(someone, 'flea', '原本的描述')
+    const mine = async () =>
+      (await json<StatusResponse>(await api('/api/status'))).gifts.find(
+        (g) => g.personId === someone,
+      )!.flea
+
+    await setIn(someone, 'flea', false)
+    expect(await mine()).toMatchObject({ participating: false, done: false })
+    await setIn(someone, 'flea', true)
+    expect(await mine()).toMatchObject({ participating: true, done: true })
+  })
+
+  it('排序中改為不參加：清單隱藏他的禮物，抽選時從志願序移除並遞補', async () => {
+    await enterRanking()
+    const [me, other, gone] = [ROSTER[2]!.id, ROSTER[3]!.id, ROSTER[4]!.id]
+    const gifts = await listGifts('flea')
+    const idOf = (i: number) => gifts.find((g) => g.descr === descrFor(i, 'flea'))!.giftId
+    const [otherGift, goneGift] = [idOf(3), idOf(4)]
+    await postPrefs(me, 'flea', [goneGift, otherGift])
+    await postPrefs(gone, 'flea', [otherGift])
+
+    expect((await setIn(gone, 'flea', false)).status).toBe(200)
+    expect((await listGifts('flea')).map((g) => g.giftId)).not.toContain(goneGift)
+    expect(await listGifts('normal')).toHaveLength(N)
+    // 畫面還停在舊清單的人送出時不會被擋
+    expect((await postPrefs(other, 'flea', [goneGift])).status).toBe(200)
+
+    await draw('flea')
+    await reveal('flea')
+    const result = await json<PublicResult>(await api('/api/result?kind=flea'))
+    expect(result.assignment).toHaveLength(N - 1)
+    const mine = result.assignment.find((a) => a.receiverId === me)!
+    expect(mine).toMatchObject({ giftId: otherGift, rank: 1 })
+    const v = result.verification
+    expect(v.rankings[me]).toEqual([otherGift])
+    expect(v.rankings[other]).toEqual([])
+    expect(v.rankings[gone]).toBeUndefined()
+    const claimed = Object.fromEntries(result.assignment.map((a) => [a.receiverId, a.giftId]))
+    expect(verifyResult(v, { assignment: claimed })).toEqual({ ok: true, mismatches: [] })
+  })
+
+  it('排序中改回參加，描述與志願序都恢復', async () => {
+    await enterRanking()
+    await postPrefs(someone, 'flea', [])
+    await setIn(someone, 'flea', false)
+    expect(await listGifts('flea')).toHaveLength(N - 1)
+    expect((await setIn(someone, 'flea', true)).status).toBe(200)
+    expect(await listGifts('flea')).toHaveLength(N)
+    const status = await json<StatusResponse>(await api('/api/status'))
+    expect(status.prefs.find((p) => p.personId === someone)!.flea.done).toBe(true)
+  })
+
+  it('排序中不能加入沒填描述的人', async () => {
+    for (const [i, p] of ROSTER.entries()) {
+      await postGift(p.id, 'normal', descrFor(i, 'normal'))
+      if (p.id !== someone) await postGift(p.id, 'flea', descrFor(i, 'flea'))
+    }
+    await setIn(someone, 'flea', false)
+    expect((await openRanking()).status).toBe(200)
+    expect((await setIn(someone, 'flea', true)).status).toBe(409)
+  })
+
+  it('抽選後就不能再調整', async () => {
+    await enterRanking()
+    await draw('flea')
+    expect((await setIn(someone, 'flea', false)).status).toBe(409)
+    expect((await setIn(someone, 'normal', false)).status).toBe(200)
+  })
+
+  it('參加人數少於 2 人時不能開放排序', async () => {
+    await submitAllGifts()
+    for (const p of ROSTER.slice(1)) await setIn(p.id, 'flea', false)
+    expect((await openRanking()).status).toBe(409)
+  })
+
+  it('拒絕不合法的輸入', async () => {
+    expect((await setIn('p99', 'flea', false)).status).toBe(400)
+    expect((await setIn(someone, 'x' as Kind, false)).status).toBe(400)
+    expect((await setIn(someone, 'flea', 'no')).status).toBe(400)
+  })
+})
+
+describe('同一人的身分（roster 的 samePersonAs）', () => {
+  const rows: readonly { id: string; samePersonAs?: string }[] = ROSTER
+  const pairs = rows.filter((r) => r.samePersonAs !== undefined)
+
+  it('samePersonAs 都指向名單上的本尊，不串接', () => {
+    for (const r of pairs) {
+      const target = rows.find((x) => x.id === r.samePersonAs)
+      expect(target).toBeDefined()
+      expect(target!.id).not.toBe(r.id)
+      expect(target!.samePersonAs).toBeUndefined()
+    }
+  })
+
+  it.each(['normal', 'flea'] as const)('%s：互相排第一志願也不會抽到對方的', async (kind) => {
+    await enterRanking()
+    const giftOf = async (id: string) => {
+      const i = ROSTER.findIndex((p) => p.id === id)
+      return (await listGifts(kind)).find((g) => g.descr === descrFor(i, kind))!.giftId
+    }
+    for (const r of pairs) {
+      await postPrefs(r.id, kind, [await giftOf(r.samePersonAs!)])
+      await postPrefs(r.samePersonAs!, kind, [await giftOf(r.id)])
+    }
+    await draw(kind)
+    await reveal(kind)
+    const result = await json<PublicResult>(await api(`/api/result?kind=${kind}`))
+    const keyOf = (id: string) => rows.find((r) => r.id === id)?.samePersonAs ?? id
+    for (const a of result.assignment) expect(keyOf(a.giverId)).not.toBe(keyOf(a.receiverId))
+    for (const r of pairs) {
+      expect(result.verification.groupOf[r.id]).toBe(r.samePersonAs)
+      expect(result.verification.groupOf[r.samePersonAs!]).toBe(r.samePersonAs)
+    }
+  })
+
+  it('同一人超過參加身分的一半時不能開放排序', async () => {
+    await submitAllGifts()
+    const pair = pairs[0]!
+    const others = ROSTER.filter((p) => p.id !== pair.id && p.id !== pair.samePersonAs)
+    // 只留下這兩個身分加一個別人：2/3 超過一半
+    for (const p of others.slice(1)) {
+      const body = { personId: p.id, kind: 'flea', participating: false }
+      await postJson('/api/admin/participation', body, ADMIN_HEADERS)
+    }
+    const res = await postJson('/api/admin/phase', { to: 'ranking' }, ADMIN_HEADERS)
+    expect(res.status).toBe(409)
+    expect((await json<{ error: string }>(res)).error).toContain('同一人')
+  })
+
+  it('公布前不對外透露誰跟誰是同一人', async () => {
+    for (const path of ['/api/bootstrap', '/api/status']) {
+      expect(await (await api(path)).text()).not.toMatch(/samePersonAs|groupOf/)
+    }
   })
 })
 
@@ -671,6 +852,7 @@ describe('GET /api/result', () => {
         persons: v.persons,
         gifts: v.gifts,
         ownerOf: v.ownerOf,
+        groupOf: v.groupOf,
         rankings: v.rankings,
         rankDepth: v.rankDepth,
         seed: v.seed,

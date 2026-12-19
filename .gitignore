@@ -11,3 +11,6 @@ worker-configuration.d.ts
 
 # 線上資料庫備份（含所有人的禮物描述，不進版控）
 backups/
+
+# 真實的參加者名單（範例見 roster.example.ts）
+src/config/roster.local.ts

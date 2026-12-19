@@ -19,19 +19,19 @@
 
 ## 1. 資料模型
 
-### 1.1 參加者名單（寫死在 repo）
+### 1.1 參加者名單
 
 ```ts
-// src/config/roster.ts
+// src/config/roster.local.ts（不進版控；範例見 roster.example.ts）
 export const ROSTER = [
-  { id: 'p01', name: '阿德' },
-  { id: 'p02', name: '阿強' },
+  { id: 'p01', name: '小明' },
+  { id: 'p02', name: '小華' },
 ] as const
 
 export const RANK_DEPTH = 8
 ```
 
-名單改動需重新部署。活動名單在開始前就確定，不做報名流程。
+名單不進版控（repo 公開），`npm install` 會從範例建立；`npm run deploy` 拒絕部署範例名單。改動需重新部署。活動名單在開始前就確定，不做報名流程。
 
 ### 1.2 D1 schema
 
@@ -83,6 +83,29 @@ CREATE TABLE state (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 
 資料遷移（`migrations/0002_two_kinds.sql`）：既有的禮物、志願序、seed、結果一律視為正常版，跳蚤版從 `collecting` 開始。
 
+### 1.4 參加名單
+
+管理員可在控台逐人設定是否參加正常版／跳蚤版（預設都參加）。例：有人帶了兩份正常版，
+第二份用獨立身分參加，該身分不參加跳蚤版。
+
+- 存在 `state` 表：`excluded:<kind>:<personId>` 這個 key 存在就是不參加，不需要 migration。
+- `POST /api/admin/participation` `{ personId, kind, participating }`，該種抽選前（`collecting`、`ranking`）都能改，之後 409。
+- 不參加的那一種：開放排序不檢查他的描述、進度不列他、禮物池與抽選不含他，也不能送描述或志願序（403）。
+- 已填的描述與志願序保留在資料庫，改回參加就恢復。排序中要加回來的人必須已有描述（那時不能再填）。
+- 排序中改為不參加：他的禮物立刻從清單隱藏；別人已交的志願序不用重交，**抽選時以當下名單為準**，移除不參加者的禮物、後面的順位往前遞補。
+- 已知取捨：排序中切換名單時，比對清單前後差異看得出那份禮物是誰的。
+- 每種至少要 2 人參加才能開放排序。
+- `/api/status` 每人每種多一個 `participating`。
+
+### 1.5 同一人的多個身分
+
+一人帶多份時，每多一份就開一個身分，並在名單標記本尊：`{ id: 'p08', name: '小明（第二份）', samePersonAs: 'p01' }`。
+**同一人的身分不會互相抽到**；志願序裡若排了，比照排到自己的禮物直接忽略。
+
+- `samePersonAs` 一律指向本尊，不串接。演算法只收通用的 `groupOf`（personId → 組別），不認識特定 id；「不能拿自己的」是「不能拿同組的」的特例。
+- 可行條件：每一組的身分數 ≤ 該種參加身分數的一半（Hall 定理）。開放排序與抽選前都會檢查，不符回 409／400。
+- 抽選當下的 `groupOf` 存進 `result:<kind>`，公布後列在 `verification.groupOf` 供重算。公布前 API 不透露。
+
 ---
 
 ## 2. 階段機
@@ -122,7 +145,7 @@ collecting ──→ ranking ──→ drawing ──→ revealed
 ### 身分可隨時切換（代操情境）
 
 參加者中有長輩，實際上會由別人拿自己的手機代為操作。因此**切換身分不是例外路徑，是常態功能**：
-header 常駐一顆 `你是 阿德 ▾`，點開列出全部名單、勾出目前身分，並在每個名字旁標示「已填／未填」，
+header 常駐一顆 `你是 小明 ▾`，點開列出全部名單、勾出目前身分，並在每個名字旁標示「已填／未填」，
 幫忙的人一眼看得出還要幫誰。另記住本機第一次選的身分，幫完可一鍵切回自己。
 
 連帶要求：**所有本機快取都要依 `personId` 分開存**。一支手機服務多個人，
@@ -185,10 +208,10 @@ header 常駐一顆 `你是 阿德 ▾`，點開列出全部名單、勾出目�
 {
   "phases": { "normal": "collecting", "flea": "collecting" },
   "total": 11,
-  "gifts": [{ "personId": "p01", "name": "小明",
+  "gifts": [{ "personId": "p01", "name": "小玉",
               "normal": { "done": true, "updatedAt": 1766... },
               "flea":   { "done": false, "updatedAt": null } }],
-  "prefs": [{ "personId": "p01", "name": "小明",
+  "prefs": [{ "personId": "p01", "name": "小玉",
               "normal": { "done": false, "updatedAt": null },
               "flea":   { "done": false, "updatedAt": null } }]
 }
@@ -204,20 +227,21 @@ header 常駐一顆 `你是 阿德 ▾`，點開列出全部名單、勾出目�
 ```jsonc
 {
   "assignment": [
-    { "receiver": "阿德", "giftId": "0b19...",
-      "giftDescr": "外出實用小物", "giver": "阿強", "rank": 1 }
+    { "receiver": "小明", "giftId": "0b19...",
+      "giftDescr": "外出實用小物", "giver": "小華", "rank": 1 }
   ],
-  "cycles": [["阿德","阿強","羊駝"], ["柴柴","貓貓"]],
+  "cycles": [["小明","小華","羊駝"], ["柴柴","貓貓"]],
   "rankHistogram": { "1": 8, "2": 3, "unranked": 0 },
   "worstRank": 3,
   "contested": [
     { "giftDescr": "喜歡喝咖啡的人會用到",
-      "contenders": ["阿德","柴柴"], "winner": "柴柴" }
+      "contenders": ["小明","柴柴"], "winner": "柴柴" }
   ],
   "verification": {
     "seed": "3f81...", "seedCommit": "9f2c...", "rankDepth": 8,
     "persons": ["p01", "p02"], "gifts": ["a7f3...", "0b19..."],
     "ownerOf": { "a7f3...": "p02" },
+    "groupOf": { "p01": "p01", "p08": "p01" },
     "rankings": { "p01": ["a7f3...", "0b19..."] }
   }
 }
@@ -248,7 +272,7 @@ header 常駐一顆 `你是 阿德 ▾`，點開列出全部名單、勾出目�
 ## 5. 分配演算法
 
 `n` 個人、`n` 份禮物，每人有部分嚴格偏好序。硬限制：不能拿到自己帶的禮物。
-這是 House Allocation Problem；`n ≥ 2` 時「無自配的完美匹配」（derangement）必然存在，所以永遠有解。
+這是 House Allocation Problem；`n ≥ 2` 且每組同一人的身分不超過一半時（§1.5），「無自配的完美匹配」必然存在，所以永遠有解。
 
 **不採用「比第一名、重複猜拳」**：貪心會讓先決定的人破壞後面的最佳解。少數人委屈一名可以讓最倒楣的人明顯不那麼慘，猜拳只是把「誰倒楣」隨機化，沒有把餅做大。
 > 猜拳保留為氣氛環節：公布頁的 `contested` 會講「誰跟誰搶同一份、誰讓了誰」，但不影響分配。
@@ -266,13 +290,13 @@ header 常駐一顆 `你是 阿德 ▾`，點開列出全部名單、勾出目�
 
 **前處理（sanitize）**，依序：移除自己帶的禮物 → 移除不存在的 `giftId` → 移除重複（保留第一次）→ 截斷至 `RANK_DEPTH`。
 
-`rank(i, g)` = 列表中的 1-based index；不在列表則為 `D+1`；`ownerOf[g] === i` 則**無此邊**。
+`rank(i, g)` = 列表中的 1-based index；不在列表則為 `D+1`；`ownerOf[g]` 與 `i` 同一人（§1.5）則**無此邊**。
 
 **步驟 1 — 求 `k*`（最倒楣的人的志願序）**
 
 ```
 for k = 1 .. D+1:
-    E_k = { (i,g) : ownerOf[g] != i  and  rank(i,g) <= k }
+    E_k = { (i,g) : groupOf[ownerOf[g]] != groupOf[i]  and  rank(i,g) <= k }
     if hopcroftKarp(E_k) 是完美匹配: k* = k; break
 ```
 `k = D+1` 時必定可行，迴圈保證終止。
@@ -356,7 +380,7 @@ type AllocationResult = {
 | `/admin` | 管理控台 | 需 secret |
 
 選完身分存 `localStorage.personId`，之後依 `phase` 自動導向。
-Header 常駐 `你是 阿德 ▾`，點開即身分切換選單（§3，代操長輩用，列出全員與已填標記）。
+Header 常駐 `你是 小明 ▾`，點開即身分切換選單（§3，代操長輩用，列出全員與已填標記）。
 
 **階段切換一律是「冒出按鈕」，不自動換頁。** 全站每 3 秒輪詢 `GET /api/status`，
 `phase` 一變就在畫面上顯示 `可以開始挑禮物了 →` 之類的按鈕，由使用者自己按。
@@ -408,7 +432,7 @@ UI 維持森林綠（可讀性與一致性），橄欖綠只活在插圖內部 �
 **資料來自本機快取 `lastGift:<personId>`**（§3），UI 要註明清快取會消失是正常的。
 文案提示：描述要讓人判斷想不想要，但不要寫到被認出是你。
 
-進度區塊顯示 `還沒填：小寶、阿德`（來自 `GET /api/status`），**但看不到任何人的描述** ——
+進度區塊顯示 `還沒填：小美、小明`（來自 `GET /api/status`），**但看不到任何人的描述** ——
 `GET /api/gifts` 在 `collecting` 階段回 403。
 
 兩段式提示：
@@ -433,7 +457,7 @@ UI 維持森林綠（可讀性與一致性），橄欖綠只活在插圖內部 �
 清單中若有你自己的禮物，排了也不會分配給你。
 ───────────────────────────────────
          [ 完成排序 ]
-還沒排：小寶、阿德
+還沒排：小美、小明
 ```
 
 志願序滿 `RANK_DEPTH` 後 `[+]` 變灰。選填加強：可長按拖曳（`dnd-kit` long-press sensor）作為輔助，但 ↑↓ 必須永遠可用。
@@ -447,7 +471,7 @@ UI 維持森林綠（可讀性與一致性），橄欖綠只活在插圖內部 �
 
 ### 6.3 等待頁
 
-`已交禮物描述 11/11 ✅ ／ 已交志願序 9/11 ／ 還沒交：小寶、阿德`。
+`已交禮物描述 11/11 ✅ ／ 已交志願序 9/11 ／ 還沒交：小美、小明`。
 資料來自每 3 秒的 `GET /api/status` 輪詢，**不需要手動重新整理**；`phase` 變成 `revealed` 時冒出
 `🎁 結果出爐了，點開看看 →`（按鈕本身就是翻牌卡）。
 
@@ -477,7 +501,7 @@ PWA manifest + `theme-color`；入口 QR code（控台可產生）；深色模�
    你要拿的禮物是…  [點擊翻開]
         ↓
  🎁「喜歡喝咖啡的人會用到」
-    來自 → 阿強
+    來自 → 小華
 
   恭喜你拿到第 1 順位想要的禮物 🎯
 
@@ -495,36 +519,36 @@ PWA manifest + `theme-color`；入口 QR code（控台可產生）；深色模�
 
 ```
 第 1 圈（7 人）
-   阿德
+   小明
     │
     給 🎁「喜歡喝咖啡的人會用到」
     │
     ▼
-   阿強
+   小華
     │
     給 🎁「外出實用小物」
     │
     ▼
     ⋮
-   小芳
+   阿強
     │
     給 🎁「廚房用品」
     │
     ▼
-   阿德
+   小明
 
 第 2 圈（2 人・互換）
-   大雄
-    │
-    給 🎁「…」
-    │
-    ▼
-   小玉
+   小芳
     │
     給 🎁「…」
     │
     ▼
    大雄
+    │
+    給 🎁「…」
+    │
+    ▼
+   小芳
 ```
 
 每一步直接寫出是哪份禮物（`A 帶的禮物給 B`）。最後一步照樣畫回第一個人，不另寫「回到 XX」，
@@ -597,7 +621,7 @@ src/
     cycles.ts           #   排列的環分解
     prng.ts             #   可重現 PRNG（cyrb128 + sfc32）
     types.ts
-  config/roster.ts      # 參加者名單（寫死）
+  config/roster.ts      # 名單相關函式；名單本體在 roster.local.ts
   worker/               # Hono routes、D1 queries、階段守衛
   web/                  # React 頁面
 migrations/
@@ -610,7 +634,7 @@ wrangler d1 create xmas-gift-exchange
 wrangler d1 migrations apply xmas-gift-exchange
 ```
 
-`ADMIN_SECRET` 不進版控；`ROSTER` 進版控（本來就是公開資訊）。
+`ADMIN_SECRET` 與真實名單（`roster.local.ts`）都不進版控。
 
 ---
 
@@ -618,7 +642,7 @@ wrangler d1 migrations apply xmas-gift-exchange
 
 | 設定 | 預設 | 位置 |
 |---|---|---|
-| `ROSTER` | — | `src/config/roster.ts` |
+| `ROSTER` | — | `src/config/roster.local.ts` |
 | `RANK_DEPTH` | `8` | 同上 |
 | `MAX_SAMPLING_COMPONENT` | `18` | `src/allocator/uniform.ts` |
 | `ADMIN_SECRET` | — | Worker secret |

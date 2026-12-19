@@ -1,6 +1,6 @@
 import { decomposeCycles } from './cycles.js'
 import { lexmin, type LexminResult } from './lexmin.js'
-import { buildProblem, type Problem } from './problem.js'
+import { buildProblem, FORBIDDEN, type Problem } from './problem.js'
 import {
   UNRANKED_KEY,
   type AllocationResult,
@@ -11,6 +11,7 @@ import {
 } from './types.js'
 
 export type { AllocationResult, AllocatorInput, Contested, GiftId, PersonId } from './types.js'
+export { findOversizedGroup } from './groups.js'
 export { UNRANKED_KEY } from './types.js'
 export { MAX_SAMPLING_COMPONENT, type SamplingMode } from './uniform.js'
 
@@ -45,9 +46,9 @@ export function verifyResult(
   return { ok: mismatches.length === 0, mismatches }
 }
 
-/** 輸出前的自我檢查：必須是無固定點的完美匹配 */
+/** 輸出前的自我檢查：必須是完美匹配，且沒人拿到自己（或同一人另一個身分）的禮物 */
 function assertValidAssignment(problem: Problem, assignment: Readonly<Int32Array>): void {
-  const { n, ownGiftIdx, persons } = problem
+  const { n, rank, persons } = problem
   if (assignment.length !== n) {
     throw new Error(`分配結果長度 ${assignment.length} 與人數 ${n} 不符`)
   }
@@ -57,7 +58,9 @@ function assertValidAssignment(problem: Problem, assignment: Readonly<Int32Array
     if (g < 0 || g >= n) throw new Error(`${persons[p]} 沒有分配到禮物`)
     if (used[g]) throw new Error(`禮物 ${problem.gifts[g]} 被分配給多於一人`)
     used[g] = 1
-    if (g === ownGiftIdx[p]) throw new Error(`${persons[p]} 被分配到自己帶的禮物`)
+    if (rank[p * n + g] === FORBIDDEN) {
+      throw new Error(`${persons[p]} 被分配到自己（或同一人）帶的禮物`)
+    }
   }
 }
 
@@ -107,6 +110,7 @@ function summarize(
   return {
     algorithm: 'lexmin',
     seed: input.seed,
+    groupOf: { ...input.groupOf },
     sampling: solved.sampling,
     optimalCount: solved.optimalCount,
     assignment,

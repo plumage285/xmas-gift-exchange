@@ -25,7 +25,9 @@ export function WaitPage() {
 
   const ranking = kindsIn(data.phases, 'ranking')
   const mine = data.prefs.find((p) => p.personId === personId)
-  const myMissing = ranking.filter((k) => !(mine?.[k].done ?? false))
+  // 沒參加的那一種不用排（§1.4）
+  const myRanking = ranking.filter((k) => mine?.[k].participating ?? true)
+  const myMissing = myRanking.filter((k) => !(mine?.[k].done ?? false))
   const myName = bootstrap.data?.roster.find((p) => p.personId === personId)?.name ?? ''
 
   return (
@@ -57,7 +59,7 @@ export function WaitPage() {
         />
       </Card>
 
-      {ranking.length > 0 &&
+      {myRanking.length > 0 &&
         (myMissing.length === 0 ? (
           <p className="text-center text-sm">
             想改志願序？<Link to="/rank" className="font-bold underline">回去修改</Link>（抽選前都能改）

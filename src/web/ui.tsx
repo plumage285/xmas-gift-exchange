@@ -93,8 +93,14 @@ export function KindPending({
   allDone: ReactNode
 }) {
   if (kinds.length === 0) return null
-  const counts = kinds.map((k) => `${kinds.length > 1 ? KIND_LABEL[k] + ' ' : ''}${progress.filter((p) => p[k].done).length}/${progress.length}`)
-  const missingOf = (p: SubmissionProgress) => kinds.filter((k) => !p[k].done)
+  // 不參加某一種的人，那一種不算分母也不算缺（§1.4）
+  const counts = kinds.map((k) => {
+    const joined = progress.filter((p) => p[k].participating)
+    const prefix = kinds.length > 1 ? `${KIND_LABEL[k]} ` : ''
+    return `${prefix}${joined.filter((p) => p[k].done).length}/${joined.length}`
+  })
+  const missingOf = (p: SubmissionProgress) =>
+    kinds.filter((k) => p[k].participating && !p[k].done)
 
   const groups: Array<{ title: string; names: string[] }> = []
   if (kinds.length > 1) {
