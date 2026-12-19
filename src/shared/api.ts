@@ -7,22 +7,36 @@ import type { SamplingMode } from '../allocator/uniform.js'
 
 export type Phase = 'collecting' | 'ranking' | 'drawing' | 'revealed'
 
+/**
+ * 每人帶兩份禮物，分成兩場各自獨立的交換（docs/SPEC.md §1.3）。
+ * 兩場各有自己的階段、種子與結果；只有「開放排序」是兩場一起推進。
+ */
+export const KINDS = ['normal', 'flea'] as const
+export type Kind = (typeof KINDS)[number]
+export const KIND_LABEL: Record<Kind, string> = { normal: '正常版', flea: '跳蚤版' }
+
+export function isKind(v: unknown): v is Kind {
+  return typeof v === 'string' && (KINDS as readonly string[]).includes(v)
+}
+
+export type Phases = Record<Kind, Phase>
+
 /** 禮物描述長度（以 code point 計，一個 emoji 算一個字）。前後端共用同一組上下限 */
 export const DESCR_MIN = 1
 export const DESCR_MAX = 60
 
-/** `GET /api/status` 裡每個人的提交狀態。**刻意不含內容**（docs/SPEC.md §3） */
-export type SubmissionProgress = {
-  personId: string
-  name: string
+export type KindProgress = {
   done: boolean
   /** 沒提交過為 null */
   updatedAt: number | null
 }
 
+/** `GET /api/status` 裡每個人兩種禮物的提交狀態。**刻意不含內容**（docs/SPEC.md §3） */
+export type SubmissionProgress = { personId: string; name: string } & Record<Kind, KindProgress>
+
 /** `GET /api/status`：全站每 3 秒輪詢的端點 */
 export type StatusResponse = {
-  phase: Phase
+  phases: Phases
   total: number
   gifts: SubmissionProgress[]
   prefs: SubmissionProgress[]
@@ -30,19 +44,20 @@ export type StatusResponse = {
 
 /** `GET /api/bootstrap`：進站時打一次 */
 export type BootstrapResponse = {
-  phase: Phase
+  phases: Phases
   roster: Array<{ personId: string; name: string }>
   rankDepth: number
-  seedCommit: string | null
+  seedCommits: Record<Kind, string | null>
 }
 
 export type Who = { personId: string; name: string }
 
 /**
  * 公布頁用的結果（docs/SPEC.md §4、§7）。
- * 只在 `phase === 'revealed'` 之後才會離開伺服器。
+ * 只在該種禮物的階段到 `revealed` 之後才會離開伺服器。
  */
 export type PublicResult = {
+  kind: Kind
   assignment: Array<{
     receiverId: string
     receiver: string
@@ -90,4 +105,4 @@ export type DrawPreview = {
   cycleSizes: number[]
 }
 
-export type DrawResponse = { reused: boolean; preview: DrawPreview }
+export type DrawResponse = { kind: Kind; reused: boolean; preview: DrawPreview }

@@ -1,57 +1,109 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
-import type { PublicResult } from '../../shared/api.js'
-import { errorMessage, useBootstrap, useResult, useStatus } from '../api.js'
+import { Link } from 'react-router'
+import { KIND_LABEL, KINDS, type Kind, type PublicResult } from '../../shared/api.js'
+import { errorMessage, kindsIn, useBootstrap, useResult, useStatus } from '../api.js'
 import { useIdentity } from '../identity.js'
-import { Art, Card, Divider, ErrorText, Loading } from '../ui.js'
+import { PhaseNudge } from '../PhaseNudge.js'
+import { Art, Card, Divider, ErrorText, KindTabs, Loading } from '../ui.js'
 
 type Assignment = PublicResult['assignment'][number]
 type ChainNode = PublicResult['cycles'][number][number]
 
 /**
- * `/result`：公布頁（docs/SPEC.md §7）。
+ * `/result`：公布頁（docs/SPEC.md §7）。兩種禮物分開公布，用分頁切換；
+ * 還沒公布的那一種顯示等待中。每種各有：
  * ① 我的卡片（翻牌）② 傳遞鏈（含禮物描述）③ 全部志願序（標出各自拿到哪一個）
  *
  * **不顯示任何機率** —— 現場沒人想聽解釋，徒增困惑。
  */
 export function ResultPage() {
   const status = useStatus()
-  const revealed = status.data?.phase === 'revealed'
-  const result = useResult(revealed)
-
-  if (!status.data) return <Loading />
-  if (!revealed) {
-    return (
-      <Card className="mt-4 text-center">
-        <Art name="present" className="mx-auto h-24" />
-        <p className="mt-2">還沒公布，再等一下下…</p>
-      </Card>
-    )
-  }
-  if (result.isPending) return <Loading label="拆禮物中…" />
-  if (result.isError) return <ErrorText>{errorMessage(result.error)}</ErrorText>
-
-  return <ResultView result={result.data} />
-}
-
-function ResultView({ result }: { result: PublicResult }) {
   const { personId } = useIdentity()
-  const bootstrap = useBootstrap()
-  const roster = bootstrap.data?.roster ?? []
-  // 「換個人查看」只換這張卡在看誰，不改本機身分
+  const [picked, setPicked] = useState<Kind | null>(null)
+  // 「換個人查看」只換卡片在看誰，不改本機身分；兩個分頁共用
   const [viewing, setViewing] = useState(personId)
 
-  const mine = result.assignment.find((a) => a.receiverId === viewing)
+  const phases = status.data?.phases
+  if (!phases) return <Loading />
+
+  const revealed = kindsIn(phases, 'revealed')
+  // 沒手動選過分頁時，預設看第一個已公布的
+  const tab = picked ?? revealed[0] ?? 'normal'
+
+  const badges: Partial<Record<Kind, string>> = {}
+  for (const k of KINDS) if (phases[k] !== 'revealed') badges[k] = '未公布'
 
   return (
     <div className="space-y-6 pt-2">
       <div className="text-center">
         <Art name="hero" className="h-auto w-full" />
-        <h1 className="mt-2 text-3xl font-bold">結果出爐 🎉</h1>
+        <h1 className="mt-2 text-3xl font-bold">
+          {revealed.length > 0 ? '結果出爐 🎉' : '還沒公布'}
+        </h1>
       </div>
 
+      <KindTabs value={tab} onChange={setPicked} badges={badges} />
+
+      {phases[tab] === 'revealed' ? (
+        <KindResult key={tab} kind={tab} viewing={viewing} onView={setViewing} />
+      ) : (
+        <Card className="text-center">
+          <Art name="present" className="mx-auto h-24" />
+          <p className="mt-2 font-medium">{KIND_LABEL[tab]}還沒公布，再等一下下…</p>
+          {phases[tab] === 'ranking' && (
+            <Link to="/rank" className="mt-2 inline-block font-bold underline">
+              {KIND_LABEL[tab]}還在排志願序，去排 →
+            </Link>
+          )}
+        </Card>
+      )}
+
+      <div className="pt-4 text-center">
+        <Art name="cheers" className="mx-auto h-16" />
+        <p className="mt-1 font-display">聖誕快樂！</p>
+      </div>
+
+      <PhaseNudge page="/result" />
+    </div>
+  )
+}
+
+function KindResult({
+  kind,
+  viewing,
+  onView,
+}: {
+  kind: Kind
+  viewing: string | null
+  onView: (personId: string) => void
+}) {
+  const result = useResult(kind, true)
+  if (result.isPending) return <Loading label="拆禮物中…" />
+  if (result.isError) return <ErrorText>{errorMessage(result.error)}</ErrorText>
+  return <ResultView result={result.data} viewing={viewing} onView={onView} />
+}
+
+function ResultView({
+  result,
+  viewing,
+  onView,
+}: {
+  result: PublicResult
+  viewing: string | null
+  onView: (personId: string) => void
+}) {
+  const { personId } = useIdentity()
+  const bootstrap = useBootstrap()
+  const roster = bootstrap.data?.roster ?? []
+
+  const mine = result.assignment.find((a) => a.receiverId === viewing)
+
+  return (
+    <div className="space-y-6">
       {mine && (
         <MyCard
-          key={mine.receiverId}
+          key={`${result.kind}:${mine.receiverId}`}
+          kind={result.kind}
           entry={mine}
           isMe={mine.receiverId === personId}
           rankDepth={result.rankDepth}
@@ -64,7 +116,7 @@ function ResultView({ result }: { result: PublicResult }) {
           <select
             className="field w-auto pr-8"
             value={viewing ?? ''}
-            onChange={(e) => setViewing(e.target.value)}
+            onChange={(e) => onView(e.target.value)}
           >
             {roster.map((p) => (
               <option key={p.personId} value={p.personId}>
@@ -80,11 +132,6 @@ function ResultView({ result }: { result: PublicResult }) {
 
       <Divider />
       <AllRankings result={result} />
-
-      <div className="pt-4 text-center">
-        <Art name="cheers" className="mx-auto h-16" />
-        <p className="mt-1 font-display">聖誕快樂！</p>
-      </div>
     </div>
   )
 }
@@ -92,10 +139,12 @@ function ResultView({ result }: { result: PublicResult }) {
 // ---------- ① 我的卡片 ----------
 
 function MyCard({
+  kind,
   entry,
   isMe,
   rankDepth,
 }: {
+  kind: Kind
   entry: Assignment
   isMe: boolean
   rankDepth: number
@@ -110,11 +159,13 @@ function MyCard({
           type="button"
           className="flip-face flip-back card flex min-h-64 flex-col items-center justify-center gap-3 p-6"
           onClick={() => setFlipped(true)}
-          aria-label={`${who}要拿的禮物，點擊翻開`}
+          aria-label={`${who}要拿的${KIND_LABEL[kind]}禮物，點擊翻開`}
           tabIndex={flipped ? -1 : 0}
         >
           <Art name="present" className="h-36" />
-          <span className="font-display text-xl">{who}要拿的禮物是…</span>
+          <span className="font-display text-xl">
+            {who}要拿的{KIND_LABEL[kind]}禮物是…
+          </span>
           <span className="btn btn-primary pointer-events-none">點擊翻開</span>
         </button>
 
@@ -122,7 +173,9 @@ function MyCard({
           className="flip-face flip-front card flex min-h-64 flex-col items-center justify-center gap-3 p-6 text-center"
           aria-hidden={!flipped}
         >
-          <p className="text-sm text-muted">{who}要拿的禮物是</p>
+          <p className="text-sm text-muted">
+            {who}要拿的{KIND_LABEL[kind]}禮物是
+          </p>
           <p className="font-display text-2xl leading-snug break-words">🎁「{entry.giftDescr}」</p>
           <p className="text-lg">
             來自 → <span className="font-bold">{entry.giver}</span>

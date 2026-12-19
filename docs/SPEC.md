@@ -58,6 +58,31 @@ CREATE TABLE state (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 
 **`gift_id` 必須隨機**（`crypto.randomUUID()` 取前 12 字）。不可由 `owner_id` 衍生、不可用遞增序號 —— 否則提交順序會洩漏主人身分。
 
+### 1.3 兩種禮物：正常版與跳蚤版
+
+每人帶**兩份**禮物：正常版（`normal`）與跳蚤版（`flea`），兩種都必須帶。
+兩種是**兩場各自獨立的交換**：各自一人帶一份、拿一份，禮物池、志願序、分配結果都分開，互不混用。
+
+| 項目 | 規則 |
+|---|---|
+| 資料 | `gifts`、`prefs` 多一欄 `kind`，每人每種各一列（`UNIQUE (owner_id, kind)`、`PRIMARY KEY (person_id, kind)`） |
+| 階段 | 每種各有自己的階段（state key `phase:normal` / `phase:flea`），各自走 §2 的階段機 |
+| 開放排序 | **兩種一起**：兩種描述都全員填完，管理員按一次 `/phase` 才會同時進 `ranking` |
+| 抽選 | **分開抽**：`/draw { kind }`，先抽的那種截止，另一種的志願序可以繼續改 |
+| 公布 | **分開公布、不限順序**：`/reveal { kind }` |
+| 種子 | **每種各一組** seed 與 commit（`seed:<kind>`、`seed_commit:<kind>`）。分開抽選時若共用種子，先公布的那場會在另一場還能改志願序時就把種子公開，commit–reveal 就失效了（§8） |
+| 結果 | `result:<kind>` |
+
+前端：
+- `/gift`、`/rank`、`/result` 上方都有「正常版／跳蚤版」切換。切換時兩個分頁的輸入都保留。
+- **`/gift` 只有一顆送出鈕，只送有填、且和上次不同的那幾種**。只填一種代表只想更新那一種，另一種不送，伺服器上的舊描述不會被覆蓋。
+- **`/rank` 只有一顆「完成排序」**，送出所有還能排的種類（留空也送）。若某種從沒打開過、也沒排、也沒交過，先提醒「X 還沒看過，要直接交給系統分配嗎？」。頁面上方常駐提醒「要記得按下完成排序」。
+- 進度一律分成互不重疊的三組：**都還沒填／正常版還沒填／跳蚤版還沒填**。
+- `/result` 還沒公布的那種分頁顯示「還沒公布」。
+- 本機快取 key 加上 `:<kind>`（`lastGift:<personId>:<kind>`、`rankDraft:<personId>:<kind>`）；舊的無 kind key 視為正常版，自動搬過去。
+
+資料遷移（`migrations/0002_two_kinds.sql`）：既有的禮物、志願序、seed、結果一律視為正常版，跳蚤版從 `collecting` 開始。
+
 ---
 
 ## 2. 階段機
@@ -142,12 +167,12 @@ header 常駐一顆 `你是 阿德 ▾`，點開列出全部名單、勾出目�
 
 | 端點 | 說明 |
 |---|---|
-| `GET /api/bootstrap` | `{ phase, roster, rankDepth, seedCommit }` |
-| `GET /api/gifts` | `[{ giftId, descr }]`，**不含 ownerId**，每次請求重新 shuffle。**`collecting` 階段回 403**，`revealed` 後額外附 `ownerName` |
-| `POST /api/gift` | `{ personId, descr }`，依 `personId` upsert（不換 `gift_id`）。僅 `collecting`。`descr` 1–60 字、單行。全員填完也**不會**自動推進階段（§2） |
-| `POST /api/prefs` | `{ personId, ranking: [giftId] }`，依 `personId` upsert。僅 `ranking`。長度 ≤ `RANK_DEPTH`、不得重複、元素須存在。**允許空陣列**、**允許含自己的禮物**（分配時忽略） |
+| `GET /api/bootstrap` | `{ phases: { normal, flea }, roster, rankDepth, seedCommits: { normal, flea } }` |
+| `GET /api/gifts?kind=` | 某一種的 `[{ giftId, descr }]`，**不含 ownerId**，每次請求重新 shuffle。**該種在 `collecting` 時回 403**，該種 `revealed` 後額外附 `ownerName` |
+| `POST /api/gift` | `{ personId, descrs: { normal?, flea? } }`，至少一種；**沒給的那種不動**。依 `(personId, kind)` upsert（不換 `gift_id`）。該種僅 `collecting`。每段 1–60 字、單行；一種不合法則整筆不寫入。全員填完也**不會**自動推進階段（§2） |
+| `POST /api/prefs` | `{ personId, rankings: { normal?, flea? } }`，至少一種，依 `(personId, kind)` upsert。該種僅 `ranking`（有一種已截止則整筆 403）。長度 ≤ `RANK_DEPTH`、不得重複、元素須是**同一種**的禮物。**允許空陣列**、**允許含自己的禮物**（分配時忽略） |
 | `GET /api/status` | 輪詢端點，見下 |
-| `GET /api/result` | `revealed` 前回 403 |
+| `GET /api/result?kind=` | 該種 `revealed` 前回 403 |
 
 `POST /api/prefs` 同時是「我排好了」。留空是合法答案，所以**沒有紀錄分不出「還沒排」與「想留空」** ——
 前端即使志願序是空的也必須送出一次（空陣列），伺服器才會建立該筆紀錄、進度才算得出 9/11。
@@ -158,10 +183,14 @@ header 常駐一顆 `你是 阿德 ▾`，點開列出全部名單、勾出目�
 
 ```jsonc
 {
-  "phase": "collecting",
+  "phases": { "normal": "collecting", "flea": "collecting" },
   "total": 11,
-  "gifts": [{ "personId": "p01", "name": "小明", "done": true, "updatedAt": 1766... }],
-  "prefs": [{ "personId": "p01", "name": "小明", "done": false, "updatedAt": null }]
+  "gifts": [{ "personId": "p01", "name": "小明",
+              "normal": { "done": true, "updatedAt": 1766... },
+              "flea":   { "done": false, "updatedAt": null } }],
+  "prefs": [{ "personId": "p01", "name": "小明",
+              "normal": { "done": false, "updatedAt": null },
+              "flea":   { "done": false, "updatedAt": null } }]
 }
 ```
 
@@ -204,11 +233,11 @@ header 常駐一顆 `你是 阿德 ▾`，點開列出全部名單、勾出目�
 
 | 端點 | 作用 |
 |---|---|
-| `POST /api/admin/commit-seed` | 提早產生 seed 並公開 `sha256(seed)`。僅 `collecting`，只能執行一次（第二次回 409）。**選用** —— 不呼叫的話 `/phase` 會自動補上 |
-| `POST /api/admin/phase` | 推進 `collecting -> ranking`。前置：全員都填了描述（否則 409 並列出缺誰）。若還沒有 seed，在同一個 transaction 內一併產生 |
-| `GET /api/admin/prefs` | 讀取全部志願序 |
-| `POST /api/admin/draw` | `phase -> drawing` 後跑演算法寫入 `result`。**冪等**：已有結果則回傳既有結果，不重算。回傳的 preview 只有統計，**不含 assignment** |
-| `POST /api/admin/reveal` | `phase -> revealed`，公開 seed 與全部志願序 |
+| `POST /api/admin/commit-seed` | 提早產生兩種各自的 seed 並公開 `sha256(seed)`。僅 `collecting`，只能執行一次（第二次回 409）。**選用** —— 不呼叫的話 `/phase` 會自動補上 |
+| `POST /api/admin/phase` | 兩種一起推進 `collecting -> ranking`。前置：全員兩種描述都填了（否則 409，`missing: { normal, flea }` 列出缺誰）。若還沒有 seed，在同一個 transaction 內一併產生 |
+| `GET /api/admin/prefs` | 讀取全部志願序（含 `kind`） |
+| `POST /api/admin/draw` | `{ kind }`：該種 `phase -> drawing` 後跑演算法寫入 `result:<kind>`，另一種不受影響。**冪等**：已有結果則回傳既有結果，不重算。回傳的 preview 只有統計，**不含 assignment** |
+| `POST /api/admin/reveal` | `{ kind }`：該種 `phase -> revealed`，公開該種的 seed 與志願序。兩種不限順序 |
 
 `drawing` 只能由 `/draw` 進入、`revealed` 只能由 `/reveal` 進入 —— 否則會出現「沒有結果的 drawing」。
 `/draw` 先把階段推到 `drawing`（擋住 `/api/prefs` 的寫入）再讀志願序，確保計算途中資料不會被改；
@@ -645,7 +674,7 @@ wrangler d1 migrations apply xmas-gift-exchange
 
 ## 13. 非目標（v1）
 
-帳號與驗證、多活動／多房間、即時推播（改用 3 秒輪詢，見 §4）、禮物照片（會大幅提高被認出主人的風險）、禮物標題與標籤、一人多份、預算／性別分組、i18n。
+帳號與驗證、多活動／多房間、即時推播（改用 3 秒輪詢，見 §4）、禮物照片（會大幅提高被認出主人的風險）、禮物標題與標籤、一人多份（正常版＋跳蚤版這兩種除外，見 §1.3）、預算／性別分組、i18n。
 
 ---
 
@@ -653,11 +682,12 @@ wrangler d1 migrations apply xmas-gift-exchange
 
 1. ~~`src/allocator/` 純函式 + 完整測試~~ ✅ 142 tests（含均勻抽樣）
 2. ~~D1 migrations + Worker routes + 階段守衛 + API 測試~~ ✅ 60 tests
-3. `GET /api/status` 改版（輪詢用）+ `/phase` 自動補 seed
-4. 前端骨架：設計 token、共用元件、插圖素材、輪詢 hook、身分切換
-5. 身分選擇頁 + 填禮物描述頁
-6. 排志願序頁
-7. 管理控台
-8. 公布頁（翻牌卡 / 垂直鏈 / 全部志願序）
-9. `wrangler deploy` + QR code + PWA manifest
+3. ~~`GET /api/status` 改版（輪詢用）+ `/phase` 自動補 seed~~ ✅
+4. ~~前端骨架：設計 token、共用元件、插圖素材、輪詢 hook、身分切換~~ ✅
+5. ~~身分選擇頁 + 填禮物描述頁~~ ✅
+6. ~~排志願序頁~~ ✅
+7. ~~管理控台~~ ✅
+8. ~~公布頁（翻牌卡 / 垂直鏈 / 全部志願序）~~ ✅
+9. `wrangler deploy` ✅ + QR code + PWA manifest
 10. 假資料全流程演練
+11. ~~兩種禮物（正常版／跳蚤版），§1.3~~ ✅ 221 tests

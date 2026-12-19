@@ -14,6 +14,8 @@ beforeEach(async () => {
     env.DB.prepare('DELETE FROM gifts'),
     env.DB.prepare('DELETE FROM prefs'),
     env.DB.prepare('DELETE FROM state'),
-    env.DB.prepare(`INSERT INTO state (k, v) VALUES ('phase', 'collecting')`),
+    env.DB.prepare(
+      `INSERT INTO state (k, v) VALUES ('phase:normal', 'collecting'), ('phase:flea', 'collecting')`,
+    ),
   ])
 })

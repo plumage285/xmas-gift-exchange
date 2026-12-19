@@ -2,7 +2,12 @@ import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 import { verifyResult } from '../../src/allocator/index.js'
 import { RANK_DEPTH, ROSTER } from '../../src/config/roster.js'
-import type { PublicResult, StatusResponse } from '../../src/shared/api.js'
+import type {
+  BootstrapResponse,
+  Kind,
+  PublicResult,
+  StatusResponse,
+} from '../../src/shared/api.js'
 import {
   ADMIN_HEADERS,
   api,
@@ -10,64 +15,98 @@ import {
   descrFor,
   enterRanking,
   json,
+  listGifts,
+  postGift,
   postJson,
+  postPrefs,
   sha256Hex,
   submitAllGifts,
+  type GiftItem,
 } from './helpers.js'
 
 const N = ROSTER.length
 const someone = ROSTER[0]!.id
 const other = ROSTER[1]!.id
 
-/** 跑完整個流程，回傳公布後的結果 */
-async function runToReveal(): Promise<PublicResult> {
-  const gifts = await enterRanking()
-  // 讓每個人都排一點志願序，且刻意讓前幾個人搶同一份（第一志願重複）
+const draw = (kind: Kind) => postJson('/api/admin/draw', { kind }, ADMIN_HEADERS)
+const reveal = (kind: Kind) => postJson('/api/admin/reveal', { kind }, ADMIN_HEADERS)
+
+/** 讓每個人都排一點志願序，且刻意讓所有人搶同一份（第一志願重複） */
+async function rankEveryone(kind: Kind, gifts: GiftItem[]): Promise<void> {
   for (const [i, p] of ROSTER.entries()) {
     const ranking = [gifts[0]!.giftId, gifts[(i + 1) % N]!.giftId].filter(
       (id, idx, arr) => arr.indexOf(id) === idx,
     )
-    const res = await postJson('/api/prefs', { personId: p.id, ranking })
+    const res = await postPrefs(p.id, kind, ranking)
     expect(res.status, await res.text()).toBe(200)
   }
-  expect((await postJson('/api/admin/draw', {}, ADMIN_HEADERS)).status).toBe(200)
-  expect((await postJson('/api/admin/reveal', {}, ADMIN_HEADERS)).status).toBe(200)
-  return json<PublicResult>(await api('/api/result'))
+}
+
+/** 跑完某一種禮物的流程，回傳公布後的結果 */
+async function runToReveal(kind: Kind = 'normal'): Promise<PublicResult> {
+  const gifts = await enterRanking()
+  await rankEveryone(kind, gifts[kind])
+  expect((await draw(kind)).status).toBe(200)
+  expect((await reveal(kind)).status).toBe(200)
+  return json<PublicResult>(await api(`/api/result?kind=${kind}`))
 }
 
 describe('GET /api/bootstrap', () => {
-  it('回傳階段、名單、志願序深度', async () => {
-    const body = await json<{
-      phase: string
-      roster: Array<{ personId: string; name: string }>
-      rankDepth: number
-      seedCommit: string | null
-    }>(await api('/api/bootstrap'))
+  it('回傳兩種禮物的階段、名單、志願序深度', async () => {
+    const body = await json<BootstrapResponse>(await api('/api/bootstrap'))
 
-    expect(body.phase).toBe('collecting')
+    expect(body.phases).toEqual({ normal: 'collecting', flea: 'collecting' })
     expect(body.rankDepth).toBe(RANK_DEPTH)
-    expect(body.seedCommit).toBeNull()
+    expect(body.seedCommits).toEqual({ normal: null, flea: null })
     expect(body.roster.map((p) => p.personId)).toEqual(ROSTER.map((p) => p.id))
   })
 
-  it('commit-seed 之後公開 seedCommit', async () => {
-    const commit = await commitSeed()
-    const body = await json<{ seedCommit: string | null }>(await api('/api/bootstrap'))
-    expect(body.seedCommit).toBe(commit)
-    expect(commit).toMatch(/^[0-9a-f]{64}$/)
+  it('commit-seed 之後公開兩種各自的 seedCommit', async () => {
+    const commits = await commitSeed()
+    const body = await json<BootstrapResponse>(await api('/api/bootstrap'))
+    expect(body.seedCommits).toEqual(commits)
+    expect(commits.normal).toMatch(/^[0-9a-f]{64}$/)
+    expect(commits.flea).toMatch(/^[0-9a-f]{64}$/)
+    expect(commits.normal).not.toBe(commits.flea)
   })
 })
 
 describe('POST /api/gift', () => {
   it('接受合法描述並 trim', async () => {
-    expect((await postJson('/api/gift', { personId: someone, descr: '  咖啡愛好者  ' })).status).toBe(200)
+    expect((await postGift(someone, 'normal', '  咖啡愛好者  ')).status).toBe(200)
     await submitRestThenRanking()
-    const gifts = await json<Array<{ descr: string }>>(await api('/api/gifts'))
+    const gifts = await listGifts('normal')
     expect(gifts.map((g) => g.descr)).toContain('咖啡愛好者')
   })
 
+  it('兩種可以一次送出，各自進各自的清單', async () => {
+    await submitAllGifts()
+    await commitSeed()
+    await postJson('/api/admin/phase', { to: 'ranking' }, ADMIN_HEADERS)
+
+    const normal = await listGifts('normal')
+    const flea = await listGifts('flea')
+    expect(normal).toHaveLength(N)
+    expect(flea).toHaveLength(N)
+    expect(normal.map((g) => g.descr)).toContain(descrFor(0, 'normal'))
+    expect(normal.map((g) => g.descr)).not.toContain(descrFor(0, 'flea'))
+    expect(flea.map((g) => g.descr)).toContain(descrFor(0, 'flea'))
+    // 兩種的 giftId 不會重疊
+    const ids = new Set(normal.map((g) => g.giftId))
+    for (const g of flea) expect(ids.has(g.giftId)).toBe(false)
+  })
+
+  it('只送一種時，另一種維持上次送出的內容（不會被清掉或覆蓋）', async () => {
+    await postJson('/api/gift', { personId: someone, descrs: { normal: '正常一', flea: '跳蚤一' } })
+    await postGift(someone, 'normal', '正常二')
+    await submitRestThenRanking()
+
+    expect((await listGifts('normal')).map((g) => g.descr)).toContain('正常二')
+    expect((await listGifts('flea')).map((g) => g.descr)).toContain('跳蚤一')
+  })
+
   it('拒絕名單外的人', async () => {
-    const res = await postJson('/api/gift', { personId: 'p99', descr: '來路不明' })
+    const res = await postGift('p99', 'normal', '來路不明')
     expect(res.status).toBe(400)
   })
 
@@ -78,77 +117,106 @@ describe('POST /api/gift', () => {
     ['含 tab', '前面\t後面'],
     ['不是字串', 123],
   ])('拒絕描述：%s', async (_label, descr) => {
-    const res = await postJson('/api/gift', { personId: someone, descr })
+    const res = await postGift(someone, 'normal', descr as string)
     expect(res.status).toBe(400)
   })
 
+  it.each([
+    ['沒有 descrs', { personId: someone }],
+    ['descrs 是空物件', { personId: someone, descrs: {} }],
+    ['不認得的種類', { personId: someone, descrs: { luxury: '名牌包' } }],
+    ['descrs 是字串', { personId: someone, descrs: '咖啡' }],
+  ])('拒絕：%s', async (_label, body) => {
+    expect((await postJson('/api/gift', body)).status).toBe(400)
+  })
+
+  it('一次送兩種時有一種不合法，兩種都不寫入', async () => {
+    const res = await postJson('/api/gift', {
+      personId: someone,
+      descrs: { normal: '合法的描述', flea: 'ㄅ'.repeat(61) },
+    })
+    expect(res.status).toBe(400)
+    const status = await json<StatusResponse>(await api('/api/status'))
+    const mine = status.gifts.find((g) => g.personId === someone)!
+    expect(mine.normal.done).toBe(false)
+    expect(mine.flea.done).toBe(false)
+  })
+
   it('60 字剛好可以，emoji 算一個字', async () => {
-    expect((await postJson('/api/gift', { personId: someone, descr: 'ㄅ'.repeat(60) })).status).toBe(200)
-    expect((await postJson('/api/gift', { personId: someone, descr: '🎁'.repeat(60) })).status).toBe(200)
+    expect((await postGift(someone, 'normal', 'ㄅ'.repeat(60))).status).toBe(200)
+    expect((await postGift(someone, 'flea', '🎁'.repeat(60))).status).toBe(200)
   })
 
   it('重複提交是覆寫，不是新增', async () => {
-    await postJson('/api/gift', { personId: someone, descr: '舊的描述' })
-    await postJson('/api/gift', { personId: someone, descr: '新的描述' })
+    await postGift(someone, 'normal', '舊的描述')
+    await postGift(someone, 'normal', '新的描述')
     await submitRestThenRanking()
 
-    const gifts = await json<Array<{ descr: string }>>(await api('/api/gifts'))
+    const gifts = await listGifts('normal')
     expect(gifts).toHaveLength(N)
     expect(gifts.map((g) => g.descr)).toContain('新的描述')
     expect(gifts.map((g) => g.descr)).not.toContain('舊的描述')
   })
 
   it('覆寫描述不會換掉 giftId（否則別人排好的志願序會指向不存在的禮物）', async () => {
-    await enterRanking()
-    const before = await json<Array<{ giftId: string; descr: string }>>(await api('/api/gifts'))
+    const before = (await enterRanking()).normal
     const target = before.find((g) => g.descr === descrFor(0))!
 
     // 回到 collecting 不可能，直接驗證 DB 層的 upsert 行為
     await env.DB.prepare(
-      `INSERT INTO gifts (gift_id, owner_id, descr, updated_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT(owner_id) DO UPDATE SET descr = excluded.descr, updated_at = excluded.updated_at`,
+      `INSERT INTO gifts (gift_id, owner_id, kind, descr, updated_at) VALUES (?, ?, 'normal', ?, ?)
+       ON CONFLICT(owner_id, kind) DO UPDATE SET descr = excluded.descr, updated_at = excluded.updated_at`,
     )
       .bind('ffffffffffff', someone, '換過的描述', 1)
       .run()
 
-    const after = await json<Array<{ giftId: string; descr: string }>>(await api('/api/gifts'))
+    const after = await listGifts('normal')
     expect(after.find((g) => g.descr === '換過的描述')?.giftId).toBe(target.giftId)
     expect(after.map((g) => g.giftId)).not.toContain('ffffffffffff')
   })
 
   it('collecting 以外的階段回 403', async () => {
     await enterRanking()
-    const res = await postJson('/api/gift', { personId: someone, descr: '太晚了' })
-    expect(res.status).toBe(403)
+    expect((await postGift(someone, 'normal', '太晚了')).status).toBe(403)
+    expect((await postGift(someone, 'flea', '太晚了')).status).toBe(403)
   })
 })
 
 describe('匿名性（最高優先）', () => {
   it('collecting 階段不開放讀禮物清單（避免用 status 的提交時間對出是誰）', async () => {
-    await postJson('/api/gift', { personId: someone, descr: descrFor(0) })
-    const res = await api('/api/gifts')
-    expect(res.status).toBe(403)
+    await postGift(someone, 'normal', descrFor(0))
+    expect((await api('/api/gifts?kind=normal')).status).toBe(403)
+    expect((await api('/api/gifts?kind=flea')).status).toBe(403)
   })
 
-  it('GET /api/gifts 只有 giftId 與 descr，不含任何主人線索', async () => {
+  it('GET /api/gifts 沒給或給錯 kind 回 400', async () => {
     await enterRanking()
-    const res = await api('/api/gifts')
-    const raw = await res.clone().text()
-    const gifts = await json<Array<Record<string, unknown>>>(res)
-
-    expect(gifts).toHaveLength(N)
-    for (const g of gifts) {
-      expect(Object.keys(g).sort()).toEqual(['descr', 'giftId'])
-    }
-    for (const p of ROSTER) {
-      expect(raw).not.toContain(p.id)
-      expect(raw).not.toContain(p.name)
-    }
-    expect(raw).not.toContain('owner')
+    expect((await api('/api/gifts')).status).toBe(400)
+    expect((await api('/api/gifts?kind=luxury')).status).toBe(400)
   })
+
+  it.each(['normal', 'flea'] as const)(
+    'GET /api/gifts?kind=%s 只有 giftId 與 descr，不含任何主人線索',
+    async (kind) => {
+      await enterRanking()
+      const res = await api(`/api/gifts?kind=${kind}`)
+      const raw = await res.clone().text()
+      const gifts = await json<Array<Record<string, unknown>>>(res)
+
+      expect(gifts).toHaveLength(N)
+      for (const g of gifts) {
+        expect(Object.keys(g).sort()).toEqual(['descr', 'giftId'])
+      }
+      for (const p of ROSTER) {
+        expect(raw).not.toContain(p.id)
+        expect(raw).not.toContain(p.name)
+      }
+      expect(raw).not.toContain('owner')
+    },
+  )
 
   it('giftId 是隨機的，與 owner_id 無關、也不是遞增序號', async () => {
-    const gifts = await enterRanking()
+    const gifts = (await enterRanking()).normal
     const ids = gifts.map((g) => g.giftId)
 
     expect(new Set(ids).size).toBe(N)
@@ -167,44 +235,84 @@ describe('匿名性（最高優先）', () => {
     await enterRanking()
     const seen = new Set<string>()
     for (let i = 0; i < 30; i++) {
-      const gifts = await json<Array<{ giftId: string }>>(await api('/api/gifts'))
-      seen.add(gifts.map((g) => g.giftId).join(','))
+      seen.add((await listGifts('normal')).map((g) => g.giftId).join(','))
     }
     expect(seen.size).toBeGreaterThan(1)
   })
 
   it('公布前沒有任何公開端點吐得出志願序', async () => {
     const gifts = await enterRanking()
-    await postJson('/api/prefs', { personId: someone, ranking: [gifts[0]!.giftId] })
+    await postPrefs(someone, 'normal', [gifts.normal[0]!.giftId])
+    await postPrefs(someone, 'flea', [gifts.flea[0]!.giftId])
 
     // /api/gifts 本來就該列出所有 giftId（那是禮物池），其餘端點都不該出現 giftId
-    for (const path of ['/api/bootstrap', '/api/status', '/api/result']) {
+    for (const path of [
+      '/api/bootstrap',
+      '/api/status',
+      '/api/result?kind=normal',
+      '/api/result?kind=flea',
+    ]) {
       const res = await api(path)
       if (res.status !== 200) continue
       const raw = await res.text()
-      for (const g of gifts) expect(raw).not.toContain(g.giftId)
+      for (const g of [...gifts.normal, ...gifts.flea]) expect(raw).not.toContain(g.giftId)
     }
     expect((await api('/api/admin/prefs')).status).toBe(401)
+  })
+
+  it('一場公布後，另一場的主人、種子與志願序仍不外流', async () => {
+    const gifts = await enterRanking()
+    await rankEveryone('normal', gifts.normal)
+    await postPrefs(someone, 'flea', [gifts.flea[1]!.giftId])
+    await draw('normal')
+    await reveal('normal')
+
+    // 正常版公布了，跳蚤版還在 ranking
+    const fleaGifts = await json<Array<Record<string, unknown>>>(await api('/api/gifts?kind=flea'))
+    for (const g of fleaGifts) expect(Object.keys(g).sort()).toEqual(['descr', 'giftId'])
+    expect((await api('/api/result?kind=flea')).status).toBe(403)
+
+    const normalResult = await api('/api/result?kind=normal')
+    const raw = await normalResult.text()
+    const fleaSeed = await env.DB.prepare(`SELECT v FROM state WHERE k = 'seed:flea'`).first<{
+      v: string
+    }>()
+    expect(raw).not.toContain(fleaSeed!.v)
+    for (const g of gifts.flea) expect(raw).not.toContain(g.giftId)
   })
 })
 
 describe('POST /api/prefs', () => {
   it('ranking 以外的階段回 403', async () => {
-    const res = await postJson('/api/prefs', { personId: someone, ranking: [] })
+    const res = await postPrefs(someone, 'normal', [])
     expect(res.status).toBe(403)
   })
 
-  it('允許空陣列', async () => {
+  it('允許空陣列，兩種可以一次送出', async () => {
     await enterRanking()
-    const res = await postJson('/api/prefs', { personId: someone, ranking: [] })
+    const res = await postJson('/api/prefs', {
+      personId: someone,
+      rankings: { normal: [], flea: [] },
+    })
     expect(res.status).toBe(200)
-    expect(await json<{ count: number }>(res)).toMatchObject({ count: 0 })
+    expect(await json<{ counts: Record<Kind, number> }>(res)).toMatchObject({
+      counts: { normal: 0, flea: 0 },
+    })
+  })
+
+  it('只送一種時，另一種維持未交', async () => {
+    await enterRanking()
+    await postPrefs(someone, 'normal', [])
+    const status = await json<StatusResponse>(await api('/api/status'))
+    const mine = status.prefs.find((p) => p.personId === someone)!
+    expect(mine.normal.done).toBe(true)
+    expect(mine.flea.done).toBe(false)
   })
 
   it('允許排到自己帶的禮物（分配時才忽略）', async () => {
     const gifts = await enterRanking()
-    const own = gifts.find((g) => g.descr === descrFor(0))!
-    const res = await postJson('/api/prefs', { personId: someone, ranking: [own.giftId] })
+    const own = gifts.normal.find((g) => g.descr === descrFor(0))!
+    const res = await postPrefs(someone, 'normal', [own.giftId])
     expect(res.status).toBe(200)
   })
 
@@ -213,66 +321,74 @@ describe('POST /api/prefs', () => {
     ['元素不是字串', () => [1, 2]],
   ])('拒絕：%s', async (_label, make) => {
     await enterRanking()
-    const res = await postJson('/api/prefs', { personId: someone, ranking: make() })
+    const res = await postPrefs(someone, 'normal', make())
     expect(res.status).toBe(400)
   })
 
   it('拒絕重複的禮物', async () => {
     const gifts = await enterRanking()
-    const id = gifts[0]!.giftId
-    const res = await postJson('/api/prefs', { personId: someone, ranking: [id, id] })
+    const id = gifts.normal[0]!.giftId
+    const res = await postPrefs(someone, 'normal', [id, id])
     expect(res.status).toBe(400)
   })
 
   it('拒絕不存在的 giftId', async () => {
     await enterRanking()
-    const res = await postJson('/api/prefs', { personId: someone, ranking: ['deadbeefcafe'] })
+    const res = await postPrefs(someone, 'normal', ['deadbeefcafe'])
+    expect(res.status).toBe(400)
+  })
+
+  it('不能把另一種的禮物排進來', async () => {
+    const gifts = await enterRanking()
+    const res = await postPrefs(someone, 'normal', [gifts.flea[0]!.giftId])
     expect(res.status).toBe(400)
   })
 
   it(`拒絕超過 RANK_DEPTH=${RANK_DEPTH} 個`, async () => {
     await enterRanking()
     const tooMany = Array.from({ length: RANK_DEPTH + 1 }, (_, i) => `fake${i}`)
-    const res = await postJson('/api/prefs', { personId: someone, ranking: tooMany })
+    const res = await postPrefs(someone, 'normal', tooMany)
     expect(res.status).toBe(400)
   })
 
   it('重複提交是覆寫', async () => {
     const gifts = await enterRanking()
-    await postJson('/api/prefs', { personId: someone, ranking: [gifts[0]!.giftId] })
-    await postJson('/api/prefs', { personId: someone, ranking: [] })
+    await postPrefs(someone, 'normal', [gifts.normal[0]!.giftId])
+    await postPrefs(someone, 'normal', [])
 
-    const body = await json<{ prefs: Array<{ personId: string; ranking: string[] }> }>(
-      await api('/api/admin/prefs', { headers: ADMIN_HEADERS }),
-    )
-    expect(body.prefs.filter((p) => p.personId === someone)).toEqual([
-      expect.objectContaining({ personId: someone, ranking: [] }),
+    const body = await json<{
+      prefs: Array<{ personId: string; kind: Kind; ranking: string[] }>
+    }>(await api('/api/admin/prefs', { headers: ADMIN_HEADERS }))
+    expect(body.prefs.filter((p) => p.personId === someone && p.kind === 'normal')).toEqual([
+      expect.objectContaining({ personId: someone, kind: 'normal', ranking: [] }),
     ])
   })
 })
 
 describe('GET /api/status', () => {
-  it('以名單展開每個人的 done / updatedAt，不含任何描述或志願序內容', async () => {
-    await postJson('/api/gift', { personId: someone, descr: descrFor(0) })
-    const res = await api('/api/status')
-    const body = await json<StatusResponse>(res)
+  it('以名單展開每個人兩種禮物的 done / updatedAt，不含任何描述或志願序內容', async () => {
+    await postGift(someone, 'normal', descrFor(0))
+    const body = await json<StatusResponse>(await api('/api/status'))
 
-    expect(body.phase).toBe('collecting')
+    expect(body.phases).toEqual({ normal: 'collecting', flea: 'collecting' })
     expect(body.total).toBe(N)
     expect(body.gifts).toHaveLength(N)
     expect(body.prefs).toHaveLength(N)
     for (const row of [...body.gifts, ...body.prefs]) {
-      expect(Object.keys(row).sort()).toEqual(['done', 'name', 'personId', 'updatedAt'])
+      expect(Object.keys(row).sort()).toEqual(['flea', 'name', 'normal', 'personId'])
+      for (const k of ['normal', 'flea'] as const) {
+        expect(Object.keys(row[k]).sort()).toEqual(['done', 'updatedAt'])
+      }
     }
 
-    const mine = body.gifts.find((g) => g.personId === someone)
-    expect(mine).toMatchObject({ done: true, updatedAt: expect.any(Number) })
-    expect(body.gifts.filter((g) => !g.done)).toHaveLength(N - 1)
-    expect(body.gifts.find((g) => g.personId === other)).toMatchObject({
+    const mine = body.gifts.find((g) => g.personId === someone)!
+    expect(mine.normal).toMatchObject({ done: true, updatedAt: expect.any(Number) })
+    expect(mine.flea).toEqual({ done: false, updatedAt: null })
+    expect(body.gifts.find((g) => g.personId === other)!.normal).toEqual({
       done: false,
       updatedAt: null,
     })
-    expect(body.prefs.every((p) => !p.done)).toBe(true)
+    expect(body.prefs.every((p) => !p.normal.done && !p.flea.done)).toBe(true)
 
     // 匿名性：描述內容絕不出現在輪詢端點
     expect(JSON.stringify(body)).not.toContain(descrFor(0))
@@ -307,7 +423,9 @@ describe('POST /api/admin/commit-seed', () => {
     const first = await commitSeed()
     const res = await postJson('/api/admin/commit-seed', {}, ADMIN_HEADERS)
     expect(res.status).toBe(409)
-    expect(await json<{ seedCommit: string }>(res)).toMatchObject({ seedCommit: first })
+    expect(await json<{ seedCommits: Record<Kind, string> }>(res)).toMatchObject({
+      seedCommits: first,
+    })
   })
 
   it('collecting 以外的階段回 409', async () => {
@@ -318,17 +436,25 @@ describe('POST /api/admin/commit-seed', () => {
 })
 
 describe('POST /api/admin/phase', () => {
-  it('沒先 commit-seed 也能進 ranking：seed 與 commit 一併建立且 sha256(seed) === commit', async () => {
+  it('兩種一起進 ranking；沒先 commit-seed 也行，兩種各自建立 seed 且 sha256(seed) === commit', async () => {
     await submitAllGifts()
     const res = await postJson('/api/admin/phase', { to: 'ranking' }, ADMIN_HEADERS)
     expect(res.status).toBe(200)
-    const { seedCommit } = await json<{ phase: string; seedCommit: string }>(res)
+    const body = await json<{ phases: Record<Kind, string>; seedCommits: Record<Kind, string> }>(
+      res,
+    )
+    expect(body.phases).toEqual({ normal: 'ranking', flea: 'ranking' })
 
-    const seed = await env.DB.prepare(`SELECT v FROM state WHERE k = 'seed'`).first<{ v: string }>()
-    expect(seed).not.toBeNull()
-    expect(await sha256Hex(seed!.v)).toBe(seedCommit)
-    expect((await json<{ seedCommit: string }>(await api('/api/bootstrap'))).seedCommit).toBe(
-      seedCommit,
+    for (const kind of ['normal', 'flea'] as const) {
+      const seed = await env.DB.prepare(`SELECT v FROM state WHERE k = ?`)
+        .bind(`seed:${kind}`)
+        .first<{ v: string }>()
+      expect(seed).not.toBeNull()
+      expect(await sha256Hex(seed!.v)).toBe(body.seedCommits[kind])
+    }
+    expect(body.seedCommits.normal).not.toBe(body.seedCommits.flea)
+    expect((await json<BootstrapResponse>(await api('/api/bootstrap'))).seedCommits).toEqual(
+      body.seedCommits,
     )
   })
 
@@ -337,24 +463,41 @@ describe('POST /api/admin/phase', () => {
     const committed = await commitSeed()
     const res = await postJson('/api/admin/phase', { to: 'ranking' }, ADMIN_HEADERS)
     expect(res.status).toBe(200)
-    expect((await json<{ seedCommit: string }>(res)).seedCommit).toBe(committed)
+    expect((await json<{ seedCommits: Record<Kind, string> }>(res)).seedCommits).toEqual(committed)
   })
 
-  it('有人沒填禮物描述就回 409 並列出是誰', async () => {
-    await postJson('/api/gift', { personId: someone, descr: descrFor(0) })
-    await commitSeed()
+  it('有人沒填禮物描述就回 409，並依種類列出是誰', async () => {
+    // 第一個人兩種都填、第二個人只填正常版、其餘都沒填
+    await postJson('/api/gift', {
+      personId: someone,
+      descrs: { normal: descrFor(0, 'normal'), flea: descrFor(0, 'flea') },
+    })
+    await postGift(other, 'normal', descrFor(1, 'normal'))
     const res = await postJson('/api/admin/phase', { to: 'ranking' }, ADMIN_HEADERS)
     expect(res.status).toBe(409)
-    const body = await json<{ missing: string[] }>(res)
-    expect(body.missing).toContain(ROSTER[1]!.name)
-    expect(body.missing).not.toContain(ROSTER[0]!.name)
+
+    const { missing } = await json<{ missing: Record<Kind, string[]> }>(res)
+    expect(missing.normal).not.toContain(ROSTER[0]!.name)
+    expect(missing.normal).not.toContain(ROSTER[1]!.name)
+    expect(missing.flea).not.toContain(ROSTER[0]!.name)
+    expect(missing.flea).toContain(ROSTER[1]!.name)
+
+    const status = await json<StatusResponse>(await api('/api/status'))
+    expect(status.phases).toEqual({ normal: 'collecting', flea: 'collecting' })
+  })
+
+  it('全員填完正常版、跳蚤版還缺人時也不能開放', async () => {
+    for (const [i, p] of ROSTER.entries()) await postGift(p.id, 'normal', descrFor(i))
+    const res = await postJson('/api/admin/phase', { to: 'ranking' }, ADMIN_HEADERS)
+    expect(res.status).toBe(409)
+    expect((await json<{ missing: Record<Kind, string[]> }>(res)).missing.flea).toHaveLength(N)
   })
 
   it('不能跳階段', async () => {
     await submitAllGifts()
     await commitSeed()
-    expect((await postJson('/api/admin/phase', { to: 'drawing' }, ADMIN_HEADERS)).status).toBe(409)
-    expect((await postJson('/api/admin/phase', { to: 'revealed' }, ADMIN_HEADERS)).status).toBe(409)
+    expect((await postJson('/api/admin/phase', { to: 'drawing' }, ADMIN_HEADERS)).status).toBe(400)
+    expect((await postJson('/api/admin/phase', { to: 'revealed' }, ADMIN_HEADERS)).status).toBe(400)
   })
 
   it('不能倒退', async () => {
@@ -369,79 +512,113 @@ describe('POST /api/admin/phase', () => {
     expect(res.status).toBe(400)
     expect(await res.text()).toContain('draw')
   })
+
+  it('已經開放後再按回 409', async () => {
+    await enterRanking()
+    const res = await postJson('/api/admin/phase', { to: 'ranking' }, ADMIN_HEADERS)
+    expect(res.status).toBe(409)
+  })
 })
 
 describe('POST /api/admin/draw', () => {
+  it('沒給或給錯 kind 回 400', async () => {
+    await enterRanking()
+    expect((await postJson('/api/admin/draw', {}, ADMIN_HEADERS)).status).toBe(400)
+    expect((await postJson('/api/admin/draw', { kind: 'x' }, ADMIN_HEADERS)).status).toBe(400)
+  })
+
   it('ranking 之前不能抽', async () => {
     await submitAllGifts()
     await commitSeed()
-    const res = await postJson('/api/admin/draw', {}, ADMIN_HEADERS)
-    expect(res.status).toBe(409)
+    expect((await draw('normal')).status).toBe(409)
   })
 
-  it('抽完進入 drawing，預覽只有統計、沒有 assignment', async () => {
+  it('抽完那一種進入 drawing，另一種仍在 ranking；預覽只有統計、沒有 assignment', async () => {
     await enterRanking()
-    const res = await postJson('/api/admin/draw', {}, ADMIN_HEADERS)
+    const res = await draw('normal')
     expect(res.status).toBe(200)
 
     const body = await json<{
+      kind: Kind
       reused: boolean
       preview: { rankHistogram: Record<string, number>; worstRank: number; cycleSizes: number[] }
     }>(res)
+    expect(body.kind).toBe('normal')
     expect(body.reused).toBe(false)
     expect(body.preview.cycleSizes.reduce((a, b) => a + b, 0)).toBe(N)
     expect(body.preview.cycleSizes.every((s) => s >= 2)).toBe(true)
     expect(JSON.stringify(body)).not.toContain('assignment')
 
-    const status = await json<{ phase: string }>(await api('/api/status'))
-    expect(status.phase).toBe('drawing')
+    const status = await json<StatusResponse>(await api('/api/status'))
+    expect(status.phases).toEqual({ normal: 'drawing', flea: 'ranking' })
   })
 
   it('重複呼叫是冪等的，不會重算出不同結果', async () => {
     await enterRanking()
-    const first = await json(await postJson('/api/admin/draw', {}, ADMIN_HEADERS))
-    const second = await json(await postJson('/api/admin/draw', {}, ADMIN_HEADERS))
-    const third = await json(await postJson('/api/admin/draw', {}, ADMIN_HEADERS))
+    const first = await json(await draw('flea'))
+    const second = await json(await draw('flea'))
+    const third = await json(await draw('flea'))
 
     expect(second).toMatchObject({ reused: true, preview: first['preview'] })
     expect(third).toEqual(second)
   })
 
-  it('drawing 之後不能再改志願序', async () => {
+  it('抽完的那一種不能再改志願序，另一種還可以', async () => {
     const gifts = await enterRanking()
-    await postJson('/api/admin/draw', {}, ADMIN_HEADERS)
-    const res = await postJson('/api/prefs', { personId: someone, ranking: [gifts[0]!.giftId] })
+    await draw('normal')
+    expect((await postPrefs(someone, 'normal', [gifts.normal[0]!.giftId])).status).toBe(403)
+    expect((await postPrefs(someone, 'flea', [gifts.flea[0]!.giftId])).status).toBe(200)
+
+    // 兩種一起送時，只要有一種已截止就整筆拒絕、另一種也不寫入
+    const res = await postJson('/api/prefs', {
+      personId: other,
+      rankings: { normal: [], flea: [] },
+    })
     expect(res.status).toBe(403)
+    const status = await json<StatusResponse>(await api('/api/status'))
+    expect(status.prefs.find((p) => p.personId === other)!.flea.done).toBe(false)
   })
 })
 
 describe('POST /api/admin/reveal', () => {
   it('還沒抽就公布回 409', async () => {
     await enterRanking()
-    const res = await postJson('/api/admin/reveal', {}, ADMIN_HEADERS)
-    expect(res.status).toBe(409)
+    expect((await reveal('normal')).status).toBe(409)
   })
 
   it('重複公布是冪等的', async () => {
     await enterRanking()
-    await postJson('/api/admin/draw', {}, ADMIN_HEADERS)
-    expect((await postJson('/api/admin/reveal', {}, ADMIN_HEADERS)).status).toBe(200)
-    expect((await postJson('/api/admin/reveal', {}, ADMIN_HEADERS)).status).toBe(200)
+    await draw('normal')
+    expect((await reveal('normal')).status).toBe(200)
+    expect((await reveal('normal')).status).toBe(200)
+  })
+
+  it('不限順序：可以先公布跳蚤版', async () => {
+    await enterRanking()
+    await draw('flea')
+    expect((await reveal('flea')).status).toBe(200)
+    const status = await json<StatusResponse>(await api('/api/status'))
+    expect(status.phases).toEqual({ normal: 'ranking', flea: 'revealed' })
   })
 })
 
 describe('GET /api/result', () => {
   it('公布前一律 403', async () => {
-    expect((await api('/api/result')).status).toBe(403)
+    expect((await api('/api/result?kind=normal')).status).toBe(403)
     await enterRanking()
-    expect((await api('/api/result')).status).toBe(403)
-    await postJson('/api/admin/draw', {}, ADMIN_HEADERS)
-    expect((await api('/api/result')).status).toBe(403)
+    expect((await api('/api/result?kind=normal')).status).toBe(403)
+    await draw('normal')
+    expect((await api('/api/result?kind=normal')).status).toBe(403)
   })
 
-  it('公布後每個人都有禮物，且不是自己帶的', async () => {
-    const result = await runToReveal()
+  it('沒給 kind 回 400', async () => {
+    expect((await api('/api/result')).status).toBe(400)
+  })
 
+  it.each(['normal', 'flea'] as const)('公布後每個人都有禮物，且不是自己帶的（%s）', async (kind) => {
+    const result = await runToReveal(kind)
+
+    expect(result.kind).toBe(kind)
     expect(result.assignment).toHaveLength(N)
     expect(new Set(result.assignment.map((a) => a.receiverId)).size).toBe(N)
     expect(new Set(result.assignment.map((a) => a.giftId)).size).toBe(N)
@@ -450,6 +627,9 @@ describe('GET /api/result', () => {
       expect(a.giftDescr).not.toBe('')
       expect(a.rank).toBeGreaterThanOrEqual(1)
     }
+    // 拿到的都是同一種禮物
+    const descrs = new Set((await listGifts(kind)).map((g) => g.descr))
+    for (const a of result.assignment) expect(descrs.has(a.giftDescr)).toBe(true)
   })
 
   it('傳遞環覆蓋所有人，每圈至少 2 人，箭頭方向正確', async () => {
@@ -471,10 +651,12 @@ describe('GET /api/result', () => {
     }
   })
 
-  it('公開 seed 與全部志願序，sha256(seed) 對得上一開始的 commit', async () => {
-    const result = await runToReveal()
+  it('公開該場的 seed 與全部志願序，sha256(seed) 對得上一開始的 commit', async () => {
+    const result = await runToReveal('flea')
     const v = result.verification
+    const commits = (await json<BootstrapResponse>(await api('/api/bootstrap'))).seedCommits
 
+    expect(v.seedCommit).toBe(commits.flea)
     expect(v.seedCommit).toBe(await sha256Hex(v.seed))
     expect(Object.keys(v.rankings).sort()).toEqual(ROSTER.map((p) => p.id).sort())
     expect(Object.keys(v.ownerOf).sort()).toEqual([...v.gifts].sort())
@@ -505,19 +687,22 @@ describe('GET /api/result', () => {
     expect(result.worstRank).toBeLessThanOrEqual(RANK_DEPTH + 1)
   })
 
-  it('公布後 /api/gifts 才附上 ownerName', async () => {
-    await runToReveal()
-    const gifts = await json<Array<Record<string, unknown>>>(await api('/api/gifts'))
-    for (const g of gifts) {
+  it('公布後 /api/gifts 才附上 ownerName，且只有公布的那一種', async () => {
+    await runToReveal('normal')
+    const normal = await json<Array<Record<string, unknown>>>(await api('/api/gifts?kind=normal'))
+    for (const g of normal) {
       expect(Object.keys(g).sort()).toEqual(['descr', 'giftId', 'ownerName'])
     }
-    expect(gifts.map((g) => g['ownerName'])).toContain(ROSTER[0]!.name)
+    expect(normal.map((g) => g['ownerName'])).toContain(ROSTER[0]!.name)
+
+    const flea = await json<Array<Record<string, unknown>>>(await api('/api/gifts?kind=flea'))
+    for (const g of flea) expect(Object.keys(g).sort()).toEqual(['descr', 'giftId'])
   })
 
   // N = 2 時 contested 在數學上不可能發生：扣掉自己帶的那份，每人只剩一個選項
   it.skipIf(N < 3)('搶同一份禮物的人會被記進 contested', async () => {
     const result = await runToReveal()
-    // runToReveal 讓所有人都把 gifts[0] 排第一志願
+    // rankEveryone 讓所有人都把 gifts[0] 排第一志願
     expect(result.contested.length).toBeGreaterThanOrEqual(1)
     const top = result.contested[0]!
     expect(top.contenders.length).toBeGreaterThanOrEqual(2)
@@ -547,11 +732,14 @@ describe('雜項', () => {
   })
 })
 
-/** 把剩下的人補齊並推進到 ranking，給只提交了第一個人的測試用 */
+/** 把剩下的禮物補齊並推進到 ranking，給只提交了部分描述的測試用（不覆蓋已交的） */
 async function submitRestThenRanking(): Promise<void> {
+  const status = await json<StatusResponse>(await api('/api/status'))
   for (const [i, p] of ROSTER.entries()) {
-    if (i === 0) continue
-    await postJson('/api/gift', { personId: p.id, descr: descrFor(i) })
+    const row = status.gifts.find((g) => g.personId === p.id)!
+    for (const kind of ['normal', 'flea'] as const) {
+      if (!row[kind].done) await postGift(p.id, kind, descrFor(i, kind))
+    }
   }
   await commitSeed()
   const res = await postJson('/api/admin/phase', { to: 'ranking' }, ADMIN_HEADERS)
@@ -563,5 +751,3 @@ async function app0(path: string): Promise<Response> {
   const { app } = await import('../../src/worker/index.js')
   return app.request(path, { method: 'POST' }, { ...env, ADMIN_SECRET: '' })
 }
-
-void other

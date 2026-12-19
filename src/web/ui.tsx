@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { SubmissionProgress } from '../shared/api.js'
+import { KIND_LABEL, KINDS, type Kind, type SubmissionProgress } from '../shared/api.js'
 
 export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
   return <section className={`card p-5 ${className}`}>{children}</section>
@@ -71,32 +71,111 @@ export function Loading({ label = '載入中…' }: { label?: string }) {
 }
 
 /**
- * 「還沒填：小寶、阿德」。全員都好了就回傳 `allDone` 給呼叫端決定要顯示什麼。
+ * 兩種禮物的進度（docs/SPEC.md §6.1）。名單切成互不重疊的三組：
+ * 「都還沒填」「正常版還沒填」「跳蚤版還沒填」—— 同一個人只會出現在一組，
+ * 幫忙的人一眼就知道每個人還缺哪一份。
+ *
+ * `kinds` 只放目前還能交的種類；只剩一種時就只列那一種。
  */
-export function Pending({
+export function KindPending({
   progress,
+  kinds,
   label,
+  verb,
   allDone,
-  missingLabel = '還沒填',
 }: {
   progress: readonly SubmissionProgress[]
+  kinds: readonly Kind[]
+  /** 例：「已交禮物描述」 */
   label: string
+  /** 例：「填」→「都還沒填」「正常版還沒填」 */
+  verb: string
   allDone: ReactNode
-  missingLabel?: string
 }) {
-  const missing = progress.filter((p) => !p.done)
-  const done = progress.length - missing.length
+  if (kinds.length === 0) return null
+  const counts = kinds.map((k) => `${kinds.length > 1 ? KIND_LABEL[k] + ' ' : ''}${progress.filter((p) => p[k].done).length}/${progress.length}`)
+  const missingOf = (p: SubmissionProgress) => kinds.filter((k) => !p[k].done)
+
+  const groups: Array<{ title: string; names: string[] }> = []
+  if (kinds.length > 1) {
+    groups.push({
+      title: `都還沒${verb}`,
+      names: progress.filter((p) => missingOf(p).length === kinds.length).map((p) => p.name),
+    })
+  }
+  for (const k of kinds) {
+    groups.push({
+      title: `${KIND_LABEL[k]}還沒${verb}`,
+      names: progress
+        .filter((p) => {
+          const m = missingOf(p)
+          return m.length === 1 && m[0] === k
+        })
+        .map((p) => p.name),
+    })
+  }
+  const anyMissing = groups.some((g) => g.names.length > 0)
+
   return (
     <div className="text-sm">
       <p className="font-medium">
-        {label} {done}/{progress.length}
-        {missing.length === 0 && ' ✅'}
+        {label}：{counts.join('・')}
+        {!anyMissing && ' ✅'}
       </p>
-      {missing.length > 0 ? (
-        <p className="mt-1 text-muted">{missingLabel}：{missing.map((p) => p.name).join('、')}</p>
+      {anyMissing ? (
+        <ul className="mt-1 space-y-0.5">
+          {groups
+            .filter((g) => g.names.length > 0)
+            .map((g) => (
+              <li key={g.title}>
+                <span className="font-medium">{g.title}：</span>
+                <span className="text-muted">{g.names.join('、')}</span>
+              </li>
+            ))}
+        </ul>
       ) : (
         <p className="mt-1">{allDone}</p>
       )}
+    </div>
+  )
+}
+
+/**
+ * 正常版／跳蚤版切換（分頁樣式的兩顆按鈕）。切換只換畫面，各分頁的輸入由呼叫端保存。
+ * `badges` 用來標示「已送出 ✓」「有未送出的修改 •」之類的狀態。
+ */
+export function KindTabs({
+  value,
+  onChange,
+  badges = {},
+  disabled = {},
+}: {
+  value: Kind
+  onChange: (kind: Kind) => void
+  badges?: Partial<Record<Kind, ReactNode>>
+  disabled?: Partial<Record<Kind, boolean>>
+}) {
+  return (
+    <div role="tablist" className="grid grid-cols-2 gap-2 rounded-full border-2 border-ink bg-card p-1">
+      {KINDS.map((k) => {
+        const active = k === value
+        return (
+          <button
+            key={k}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            disabled={disabled[k] === true}
+            onClick={() => onChange(k)}
+            className={`flex min-h-11 items-center justify-center gap-1 rounded-full px-3 font-bold transition-colors disabled:opacity-40 ${
+              active ? 'bg-accent text-on-accent' : 'text-ink'
+            }`}
+          >
+            {KIND_LABEL[k]}
+            {badges[k] !== undefined && <span className="text-sm font-normal">{badges[k]}</span>}
+          </button>
+        )
+      })}
     </div>
   )
 }

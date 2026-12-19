@@ -1,6 +1,6 @@
 import type { AllocationResult } from '../allocator/index.js'
 import { ROSTER, RANK_DEPTH, personName } from '../config/roster.js'
-import type { PublicResult, Who } from '../shared/api.js'
+import type { Kind, PublicResult, Who } from '../shared/api.js'
 import type { GiftRow } from './db.js'
 
 export type { PublicResult } from '../shared/api.js'
@@ -8,12 +8,13 @@ export type { PublicResult } from '../shared/api.js'
 const displayName = (personId: string): string => personName(personId) ?? personId
 
 export function renderResult(args: {
+  kind: Kind
   result: AllocationResult
   gifts: readonly GiftRow[]
   rankings: Record<string, string[]>
   seedCommit: string | null
 }): PublicResult {
-  const { result, gifts, rankings, seedCommit } = args
+  const { kind, result, gifts, rankings, seedCommit } = args
 
   const descrOf = new Map(gifts.map((g) => [g.gift_id, g.descr]))
   const ownerOfGift = new Map(gifts.map((g) => [g.gift_id, g.owner_id]))
@@ -50,6 +51,7 @@ export function renderResult(args: {
   for (const g of gifts) ownerOf[g.gift_id] = g.owner_id
 
   return {
+    kind,
     assignment,
     cycles: result.cycles.map((cycle) => cycle.map(node)),
     rankHistogram: result.rankHistogram,

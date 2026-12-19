@@ -1,15 +1,29 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
-import type { StatusResponse, SubmissionProgress } from '../shared/api.js'
-import { routeForPhase, useBootstrap, useStatus } from './api.js'
+import type { Kind, StatusResponse } from '../shared/api.js'
+import { kindsIn, routeFor, useBootstrap, useStatus } from './api.js'
 import { useIdentity } from './identity.js'
 
-/** 身分選單要標示的是「目前階段該交的東西」交了沒 */
-function progressFor(status: StatusResponse | undefined): SubmissionProgress[] | null {
+/**
+ * 身分選單要標示的是「目前該交的東西」交了沒：還在收描述就看描述，否則看還能排的志願序。
+ * 兩種都要交時，全交才算 ✓，只交一種顯示 1/2。
+ */
+function progressFor(status: StatusResponse | undefined): Map<string, string> | null {
   if (!status) return null
-  if (status.phase === 'collecting') return status.gifts
-  if (status.phase === 'ranking') return status.prefs
-  return null
+  const collecting = kindsIn(status.phases, 'collecting')
+  const ranking = kindsIn(status.phases, 'ranking')
+  const [rows, kinds]: [StatusResponse['gifts'], Kind[]] =
+    collecting.length > 0 ? [status.gifts, collecting] : [status.prefs, ranking]
+  if (kinds.length === 0) return null
+
+  return new Map(
+    rows.map((p) => {
+      const done = kinds.filter((k) => p[k].done).length
+      const label =
+        done === kinds.length ? '✓ 已交' : done === 0 ? '未交' : `${done}/${kinds.length}`
+      return [p.personId, label]
+    }),
+  )
 }
 
 /**
@@ -43,7 +57,6 @@ export function Header() {
   const roster = bootstrap.data?.roster ?? []
   const nameOf = (id: string | null) => roster.find((p) => p.personId === id)?.name ?? '…'
   const progress = progressFor(status.data)
-  const doneOf = new Map(progress?.map((p) => [p.personId, p.done]))
 
   // 切換身分 = 要開始幫這個人操作，所以直接帶到目前階段的頁面。
   // 否則在 /wait 幫第一個人排完後切到第二個人，會卡在等待頁找不到排序入口。
@@ -51,8 +64,8 @@ export function Header() {
   const choose = (id: string) => {
     setPerson(id)
     setOpen(false)
-    const phase = status.data?.phase
-    if (phase) navigate(routeForPhase(phase))
+    const phases = status.data?.phases
+    if (phases) navigate(routeFor(phases))
   }
 
   return (
@@ -98,7 +111,7 @@ export function Header() {
               </p>
               {roster.map((p) => {
                 const current = p.personId === personId
-                const done = doneOf.get(p.personId)
+                const mark = progress?.get(p.personId)
                 return (
                   <button
                     key={p.personId}
@@ -115,9 +128,9 @@ export function Header() {
                       {p.name}
                       {p.personId === homePersonId && <span className="text-muted">（我）</span>}
                     </span>
-                    {done !== undefined && (
-                      <span className={`text-sm ${done ? '' : 'text-muted'}`}>
-                        {done ? '✓ 已交' : '未交'}
+                    {mark !== undefined && (
+                      <span className={`text-sm ${mark.startsWith('✓') ? '' : 'text-muted'}`}>
+                        {mark}
                       </span>
                     )}
                   </button>

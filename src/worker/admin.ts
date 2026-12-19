@@ -1,20 +1,24 @@
 import { Hono } from 'hono'
 import type { AllocationResult } from '../allocator/index.js'
 import { ROSTER, personName } from '../config/roster.js'
-import type { DrawPreview } from '../shared/api.js'
+import { KIND_LABEL, KINDS, type DrawPreview, type Kind } from '../shared/api.js'
 import {
   advancePhase,
+  advancePhaseStmt,
   insertStateIfAbsent,
+  insertStateIfAbsentStmt,
   listGifts,
   listPrefs,
   parseRanking,
   readPhase,
+  readPhases,
+  readSeedCommits,
   readStateValue,
 } from './db.js'
 import { buildAllocatorInput, runAllocation } from './draw.js'
 import { ApiError, type AppEnv } from './env.js'
 import { isPhase, isNextPhase } from './phase.js'
-import { readJsonBody } from './validate.js'
+import { readJsonBody, requireKind } from './validate.js'
 
 const hex = (bytes: Uint8Array): string =>
   [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
@@ -56,58 +60,62 @@ admin.use('*', async (c, next) => {
 })
 
 /**
- * 產生 seed 與 sha256(seed) 的兩筆寫入敘述。
+ * 產生某一種禮物的 seed 與 sha256(seed) 的兩筆寫入敘述。
  *
  * 兩筆都用 `WHERE NOT EXISTS` 守住，所以重複執行不會覆蓋既有的 seed。
  * 呼叫端必須把這兩筆放進**同一個 batch**（D1 的 batch 是 transaction），
  * 否則會出現「有 seed 但沒有 commit」這種無法驗證的中間狀態。
+ *
+ * 兩種禮物**各用自己的 seed**：兩場分開抽選、分開公布，若共用 seed，
+ * 先公布的那場會在另一場還能改志願序時就把 seed 公開（§8）。
  */
-async function seedWrites(db: D1Database): Promise<D1PreparedStatement[]> {
+async function seedWrites(db: D1Database, kind: Kind): Promise<D1PreparedStatement[]> {
   const seed = randomSeed()
   const seedCommit = await sha256Hex(seed)
   return [
-    db
-      .prepare(
-        `INSERT INTO state (k, v) SELECT 'seed', ? WHERE NOT EXISTS (SELECT 1 FROM state WHERE k = 'seed')`,
-      )
-      .bind(seed),
-    db
-      .prepare(
-        `INSERT INTO state (k, v) SELECT 'seed_commit', ? WHERE NOT EXISTS (SELECT 1 FROM state WHERE k = 'seed_commit')`,
-      )
-      .bind(seedCommit),
+    insertStateIfAbsentStmt(db, `seed:${kind}`, seed),
+    insertStateIfAbsentStmt(db, `seed_commit:${kind}`, seedCommit),
   ]
 }
 
+/** 誰還沒交某一種禮物的描述（顯示名） */
+function missingNames(owners: ReadonlySet<string>): string[] {
+  return ROSTER.filter((p) => !owners.has(p.id)).map((p) => p.name)
+}
+
 /**
- * 提早產生 seed 並公開 sha256(seed)（docs/SPEC.md §8）。
+ * 提早產生 seed 並公開 sha256(seed)（docs/SPEC.md §8），還在 collecting 的每一種各一份。
  *
  * **選用** —— 不呼叫的話 `/phase` 會在推進時自動補上。這支的用途只是讓大家
  * 早點看到 hash 可以截圖存證。只能執行一次，第二次回 409。
  */
 admin.post('/commit-seed', async (c) => {
-  const phase = await readPhase(c.env.DB)
-  if (phase !== 'collecting') {
-    throw new ApiError(409, `只能在 collecting 階段產生 seed（目前 ${phase}）`)
+  const phases = await readPhases(c.env.DB)
+  const kinds = KINDS.filter((k) => phases[k] === 'collecting')
+  if (kinds.length === 0) {
+    throw new ApiError(409, '只能在 collecting 階段產生 seed')
   }
 
-  const [seedWrite] = await c.env.DB.batch(await seedWrites(c.env.DB))
-  if ((seedWrite?.meta.changes ?? 0) === 0) {
-    const existing = await readStateValue(c.env.DB, 'seed_commit')
-    return c.json({ error: 'seed 已經產生過，不能重來', seedCommit: existing }, 409)
+  const writes = (await Promise.all(kinds.map((k) => seedWrites(c.env.DB, k)))).flat()
+  const results = await c.env.DB.batch(writes)
+  // 每種兩筆，取每種的第一筆（seed）看有沒有真的寫進去
+  const created = kinds.filter((_, i) => (results[i * 2]?.meta.changes ?? 0) > 0)
+  const seedCommits = await readSeedCommits(c.env.DB)
+  if (created.length === 0) {
+    return c.json({ error: 'seed 已經產生過，不能重來', seedCommits }, 409)
   }
-  return c.json({ seedCommit: await readStateValue(c.env.DB, 'seed_commit') })
+  return c.json({ seedCommits })
 })
 
 /**
- * 推進階段。這裡只處理 `collecting -> ranking`；
+ * 推進階段。這裡只處理 `collecting -> ranking`，**兩種禮物一起開放**；
  * `drawing` 只能由 /draw 進入（否則會出現沒有結果的 drawing），
  * `revealed` 只能由 /reveal 進入。
  *
  * 階段**不會**自動推進 —— 全員填完描述後仍停在 `collecting`，等管理員按這支。
  * 否則最後一個人送出的瞬間就凍結全部描述，而總會有人突然想改（docs/SPEC.md §2）。
  *
- * 還沒有 seed 的話在這裡一併產生，整組寫入放在同一個 batch（= transaction）。
+ * 還沒有 seed 的那種在這裡一併產生，整組寫入放在同一個 batch（= transaction）。
  * commit–reveal 的安全性取決於**時點**而非誰按：此刻 prefs 必定還是空的，
  * 所以自動補產生與管理員提早手動 commit-seed 等價（§8）。
  */
@@ -115,33 +123,44 @@ admin.post('/phase', async (c) => {
   const body = await readJsonBody(c.req.raw)
   const to = body['to']
   if (!isPhase(to)) throw new ApiError(400, '缺少合法的 to')
-
-  const from = await readPhase(c.env.DB)
-  if (!isNextPhase(from, to)) {
-    throw new ApiError(409, `階段只能往前推一格：目前 ${from}，不能跳到 ${to}`)
-  }
-  if (to !== 'ranking') {
+  if (to === 'drawing' || to === 'revealed') {
     throw new ApiError(400, `${to} 階段要用 /api/admin/${to === 'drawing' ? 'draw' : 'reveal'}`)
   }
 
-  const owners = new Set((await listGifts(c.env.DB)).map((g) => g.owner_id))
-  const missing = ROSTER.filter((p) => !owners.has(p.id)).map((p) => p.name)
-  if (missing.length > 0) {
+  const phases = await readPhases(c.env.DB)
+  // 正常情況兩種同時在 collecting；只推進還在 collecting 的那幾種
+  const kinds = KINDS.filter((k) => phases[k] === 'collecting')
+  if (kinds.length === 0 || !kinds.every((k) => isNextPhase(phases[k], to))) {
+    throw new ApiError(
+      409,
+      `階段只能往前推一格：目前 ${KINDS.map((k) => `${KIND_LABEL[k]} ${phases[k]}`).join('、')}，不能跳到 ${to}`,
+    )
+  }
+
+  const gifts = await listGifts(c.env.DB)
+  const missing: Partial<Record<Kind, string[]>> = {}
+  for (const k of kinds) {
+    const names = missingNames(new Set(gifts.filter((g) => g.kind === k).map((g) => g.owner_id)))
+    if (names.length > 0) missing[k] = names
+  }
+  if (Object.keys(missing).length > 0) {
     return c.json({ error: '還有人沒填禮物描述', missing }, 409)
   }
 
-  const writes =
-    (await readStateValue(c.env.DB, 'seed_commit')) === null ? await seedWrites(c.env.DB) : []
-  // 條件式 UPDATE 放在最後：phase 仍是 from 才會真的推進
-  writes.push(
-    c.env.DB.prepare(`UPDATE state SET v = ? WHERE k = 'phase' AND v = ?`).bind(to, from),
-  )
-  const results = await c.env.DB.batch(writes)
+  const commits = await readSeedCommits(c.env.DB)
+  const writes: D1PreparedStatement[] = []
+  for (const k of kinds) {
+    if (commits[k] === null) writes.push(...(await seedWrites(c.env.DB, k)))
+  }
+  // 條件式 UPDATE 放在最後：phase 仍是 collecting 才會真的推進
+  const phaseWrites = kinds.map((k) => advancePhaseStmt(c.env.DB, k, 'collecting', to))
+  const results = await c.env.DB.batch([...writes, ...phaseWrites])
 
-  if ((results[results.length - 1]?.meta.changes ?? 0) === 0) {
+  const advanced = results.slice(writes.length)
+  if (advanced.some((r) => (r.meta.changes ?? 0) === 0)) {
     throw new ApiError(409, '階段已被其他人變更，請重新整理')
   }
-  return c.json({ phase: to, seedCommit: await readStateValue(c.env.DB, 'seed_commit') })
+  return c.json({ phases: await readPhases(c.env.DB), seedCommits: await readSeedCommits(c.env.DB) })
 })
 
 admin.get('/prefs', async (c) => {
@@ -150,6 +169,7 @@ admin.get('/prefs', async (c) => {
     prefs: rows.map((r) => ({
       personId: r.person_id,
       name: personName(r.person_id) ?? r.person_id,
+      kind: r.kind,
       ranking: parseRanking(r.ranking),
       updatedAt: r.updated_at,
     })),
@@ -157,7 +177,8 @@ admin.get('/prefs', async (c) => {
 })
 
 /**
- * 執行抽選。冪等：已有結果就直接回傳，不重算。
+ * 執行某一種禮物的抽選（`{ kind }`）。兩種分開抽：先抽的那種截止，另一種還能繼續排。
+ * 冪等：已有結果就直接回傳，不重算。
  *
  * 順序很重要 ——
  * 1. 先驗證禮物數量（此時 gifts 已在 collecting 結束時凍結），避免抽選失敗
@@ -166,56 +187,65 @@ admin.get('/prefs', async (c) => {
  */
 admin.post('/draw', async (c) => {
   const db = c.env.DB
+  const kind = requireKind((await readJsonBody(c.req.raw))['kind'])
 
-  const existing = await readStateValue(db, 'result')
+  const existing = await readStateValue(db, `result:${kind}`)
   if (existing !== null) {
-    return c.json({ reused: true, preview: previewOf(JSON.parse(existing) as AllocationResult) })
+    return c.json({
+      kind,
+      reused: true,
+      preview: previewOf(JSON.parse(existing) as AllocationResult),
+    })
   }
 
-  let phase = await readPhase(db)
+  let phase = await readPhase(db, kind)
   if (phase !== 'ranking' && phase !== 'drawing') {
-    throw new ApiError(409, `只能在 ranking 階段抽選（目前 ${phase}）`)
+    throw new ApiError(409, `${KIND_LABEL[kind]}只能在 ranking 階段抽選（目前 ${phase}）`)
   }
 
-  const seed = await readStateValue(db, 'seed')
+  const seed = await readStateValue(db, `seed:${kind}`)
   if (seed === null) throw new ApiError(409, '還沒有 seed，請先執行 commit-seed')
 
-  const gifts = await listGifts(db)
+  const gifts = await listGifts(db, kind)
   if (gifts.length < 2) {
     throw new ApiError(400, `至少要有 2 份禮物才能抽選（目前 ${gifts.length} 份）`)
   }
 
   if (phase === 'ranking') {
-    await advancePhase(db, 'ranking', 'drawing')
-    phase = await readPhase(db)
+    await advancePhase(db, kind, 'ranking', 'drawing')
+    phase = await readPhase(db, kind)
   }
   if (phase !== 'drawing') throw new ApiError(409, `階段異常：${phase}`)
 
-  const input = await buildAllocatorInput(db, gifts, seed)
+  const input = await buildAllocatorInput(db, kind, gifts, seed)
   const result = runAllocation(input)
 
-  if (!(await insertStateIfAbsent(db, 'result', JSON.stringify(result)))) {
-    const raced = await readStateValue(db, 'result')
+  if (!(await insertStateIfAbsent(db, `result:${kind}`, JSON.stringify(result)))) {
+    const raced = await readStateValue(db, `result:${kind}`)
     return c.json({
+      kind,
       reused: true,
       preview: previewOf(JSON.parse(raced ?? '{}') as AllocationResult),
     })
   }
-  return c.json({ reused: false, preview: previewOf(result) })
+  return c.json({ kind, reused: false, preview: previewOf(result) })
 })
 
-/** 公布。seed 與全部志願序在這之後才會對外公開 */
+/** 公布某一種禮物（`{ kind }`）。該場的 seed 與全部志願序在這之後才會對外公開。不限順序 */
 admin.post('/reveal', async (c) => {
-  const phase = await readPhase(c.env.DB)
-  if (phase === 'revealed') return c.json({ phase })
-  if (phase !== 'drawing') throw new ApiError(409, `只能在 drawing 階段公布（目前 ${phase}）`)
-  if ((await readStateValue(c.env.DB, 'result')) === null) {
+  const kind = requireKind((await readJsonBody(c.req.raw))['kind'])
+  const phase = await readPhase(c.env.DB, kind)
+  if (phase === 'revealed') return c.json({ kind, phase })
+  if (phase !== 'drawing') {
+    throw new ApiError(409, `${KIND_LABEL[kind]}只能在 drawing 階段公布（目前 ${phase}）`)
+  }
+  if ((await readStateValue(c.env.DB, `result:${kind}`)) === null) {
     throw new ApiError(409, '還沒有抽選結果，請先執行 draw')
   }
-  if (!(await advancePhase(c.env.DB, 'drawing', 'revealed'))) {
+  if (!(await advancePhase(c.env.DB, kind, 'drawing', 'revealed'))) {
     throw new ApiError(409, '階段已被其他人變更，請重新整理')
   }
-  return c.json({ phase: 'revealed' })
+  return c.json({ kind, phase: 'revealed' })
 })
 
 /** 公布前給管理員看的摘要。刻意不含 assignment —— 管理員也不該提前知道誰拿誰 */

@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react'
+import type { Kind } from '../shared/api.js'
 
 /**
  * 本機身分與快取（docs/SPEC.md §3）。
@@ -10,14 +11,40 @@ import { useCallback, useSyncExternalStore } from 'react'
  * |-----------------------|------------------------------|
  * | personId              | 目前身分                     |
  * | homePersonId          | 本機第一次選的身分（切回自己）|
- * | lastGift:<personId>   | 該身分上次提交的描述         |
- * | rankDraft:<personId>  | 該身分尚未送出的志願序草稿   |
+ * | lastGift:<personId>:<kind>   | 該身分上次提交的某一種描述       |
+ * | rankDraft:<personId>:<kind>  | 該身分某一種志願序的草稿         |
  */
 
 const KEY_PERSON = 'personId'
 const KEY_HOME = 'homePersonId'
-export const lastGiftKey = (personId: string): string => `lastGift:${personId}`
-export const rankDraftKey = (personId: string): string => `rankDraft:${personId}`
+export const lastGiftKey = (personId: string, kind: Kind): string => `lastGift:${personId}:${kind}`
+export const rankDraftKey = (personId: string, kind: Kind): string =>
+  `rankDraft:${personId}:${kind}`
+
+/**
+ * 只有一種禮物時代的快取 key 沒有 :<kind>，那時的內容都是正常版。
+ * 搬到新 key，免得升級後「我上次提交的內容」與草稿突然不見。只搬一次，舊 key 隨即刪除。
+ */
+function migrateLegacyKeys(): void {
+  try {
+    const legacy: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (key !== null && /^(lastGift|rankDraft):[^:]+$/.test(key)) legacy.push(key)
+    }
+    for (const key of legacy) {
+      const value = localStorage.getItem(key)
+      const target = `${key}:normal`
+      if (value !== null && localStorage.getItem(target) === null) {
+        localStorage.setItem(target, value)
+      }
+      localStorage.removeItem(key)
+    }
+  } catch {
+    // 無痕模式或儲存空間異常：搬不了就算了
+  }
+}
+migrateLegacyKeys()
 
 /** 同分頁內的變更通知；跨分頁靠瀏覽器原生的 storage 事件 */
 const LOCAL_EVENT = 'xmas-local-storage'

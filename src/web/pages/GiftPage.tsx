@@ -1,12 +1,12 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
-import { DESCR_MAX } from '../../shared/api.js'
-import { errorMessage, postJson, useStatus } from '../api.js'
-import { lastGiftKey, useIdentity, useLocal, writeLocal } from '../identity.js'
+import { DESCR_MAX, KIND_LABEL, KINDS, type Kind } from '../../shared/api.js'
+import { errorMessage, kindLabels, kindsIn, postJson, useStatus } from '../api.js'
+import { lastGiftKey, readLocal, useIdentity, useLocal, writeLocal } from '../identity.js'
 import { PhaseNudge } from '../PhaseNudge.js'
-import { Art, Card, charCount, Divider, ErrorText, Pending } from '../ui.js'
+import { Art, Card, charCount, Divider, ErrorText, KindPending, KindTabs } from '../ui.js'
 
-/** `/gift`：填禮物描述（docs/SPEC.md §6.1） */
+/** `/gift`：填兩種禮物的描述（docs/SPEC.md §6.1） */
 export function GiftPage() {
   const { personId } = useIdentity()
   if (personId === null) return null
@@ -14,65 +14,95 @@ export function GiftPage() {
   return <GiftForm key={personId} personId={personId} />
 }
 
+type Drafts = Record<Kind, string>
+
 function GiftForm({ personId }: { personId: string }) {
   const status = useStatus()
   const queryClient = useQueryClient()
-  const lastGift = useLocal(lastGiftKey(personId))
-  const [descr, setDescr] = useState(lastGift ?? '')
-  const [saved, setSaved] = useState(false)
+  const lastNormal = useLocal(lastGiftKey(personId, 'normal'))
+  const lastFlea = useLocal(lastGiftKey(personId, 'flea'))
+  const last: Record<Kind, string | null> = { normal: lastNormal, flea: lastFlea }
 
-  const trimmed = descr.trim()
-  const length = charCount(trimmed)
-  const tooLong = length > DESCR_MAX
-  const unchanged = trimmed === lastGift
+  const [tab, setTab] = useState<Kind>('normal')
+  // 兩個分頁的輸入都留在這裡，切來切去不會不見；預填上次送出的內容方便修改
+  const [drafts, setDrafts] = useState<Drafts>(() => ({
+    normal: readLocal(lastGiftKey(personId, 'normal')) ?? '',
+    flea: readLocal(lastGiftKey(personId, 'flea')) ?? '',
+  }))
+  const [justSent, setJustSent] = useState<Kind[]>([])
+
+  const phases = status.data?.phases
+  const open = (k: Kind) => phases === undefined || phases[k] === 'collecting'
+
+  const trimmed = (k: Kind) => drafts[k].trim()
+  const tooLong = (k: Kind) => charCount(trimmed(k)) > DESCR_MAX
+  /**
+   * 只送「有填、而且跟上次送出的不一樣」的那幾種。
+   * 只填一種代表只想更新那一種，另一種不送，伺服器上的舊描述就不會被覆蓋。
+   */
+  const toSend = KINDS.filter((k) => open(k) && trimmed(k) !== '' && trimmed(k) !== last[k])
+  const invalid = KINDS.filter((k) => open(k) && tooLong(k))
 
   const submit = useMutation({
-    mutationFn: (text: string) => postJson('/api/gift', { personId, descr: text }),
-    onSuccess: (_data, text) => {
+    mutationFn: (descrs: Partial<Drafts>) => postJson('/api/gift', { personId, descrs }),
+    onSuccess: (_data, descrs) => {
       // 伺服器不回傳自己的描述（匿名性），只能存在本機
-      writeLocal(lastGiftKey(personId), text)
-      setSaved(true)
+      const sent = KINDS.filter((k) => descrs[k] !== undefined)
+      for (const k of sent) writeLocal(lastGiftKey(personId, k), descrs[k] as string)
+      setJustSent(sent)
       void queryClient.invalidateQueries({ queryKey: ['status'] })
     },
   })
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault()
-    if (length === 0 || tooLong) return
-    submit.mutate(trimmed)
+    if (toSend.length === 0 || invalid.length > 0) return
+    submit.mutate(Object.fromEntries(toSend.map((k) => [k, trimmed(k)])))
   }
 
-  const phase = status.data?.phase
-  const closed = phase !== undefined && phase !== 'collecting'
+  const edit = (value: string) => {
+    setDrafts((d) => ({ ...d, [tab]: value }))
+    setJustSent([])
+  }
+
+  /** 分頁上的小標記：超過字數 ⚠️、有未送出的修改 •、已送出 ✓ */
+  const badges: Partial<Record<Kind, string>> = {}
+  for (const k of KINDS) {
+    if (tooLong(k)) badges[k] = '⚠️'
+    else if (toSend.includes(k)) badges[k] = '•'
+    else if (last[k] !== null) badges[k] = '✓'
+  }
+
+  const length = charCount(trimmed(tab))
+  const collecting = phases ? kindsIn(phases, 'collecting') : [...KINDS]
 
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-2 pt-2">
-        <h1 className="text-2xl font-bold">寫一句禮物描述</h1>
+        <h1 className="text-2xl font-bold">寫禮物描述</h1>
         <Art name="present" className="h-12" />
       </div>
 
       <Card>
         <form onSubmit={onSubmit}>
-          <label htmlFor="descr" className="font-medium">
-            你帶的禮物是…
+          <KindTabs value={tab} onChange={setTab} badges={badges} />
+
+          <label htmlFor="descr" className="mt-4 block font-medium">
+            你帶的{KIND_LABEL[tab]}禮物是…
           </label>
           <input
             id="descr"
             className="field mt-2"
-            value={descr}
-            onChange={(e) => {
-              setDescr(e.target.value)
-              setSaved(false)
-            }}
-            placeholder="例：喜歡喝咖啡的人會用到"
+            value={drafts[tab]}
+            onChange={(e) => edit(e.target.value)}
+            placeholder={tab === 'normal' ? '例：喜歡喝咖啡的人會用到' : '例：看了會笑出來的東西'}
             enterKeyHint="send"
             autoComplete="off"
-            disabled={closed}
+            disabled={!open(tab)}
           />
-          <div className="mt-1 flex justify-between text-sm">
+          <div className="mt-1 flex justify-between gap-2 text-sm">
             <span className="text-muted">讓別人判斷想不想要，但不要直接寫出是什麼禮物 🤫</span>
-            <span className={tooLong ? 'font-bold text-accent' : 'text-muted'}>
+            <span className={`shrink-0 ${tooLong(tab) ? 'font-bold text-accent' : 'text-muted'}`}>
               {length}/{DESCR_MAX}
             </span>
           </div>
@@ -80,22 +110,41 @@ function GiftForm({ personId }: { personId: string }) {
           <button
             type="submit"
             className="btn btn-primary mt-4 w-full"
-            disabled={closed || length === 0 || tooLong || submit.isPending || (unchanged && saved)}
+            disabled={toSend.length === 0 || invalid.length > 0 || submit.isPending}
           >
-            {submit.isPending ? '送出中…' : lastGift === null ? '送出' : '更新描述'}
+            {submit.isPending
+              ? '送出中…'
+              : toSend.length === 0
+                ? '送出'
+                : `送出${kindLabels(toSend)}`}
           </button>
-          {saved && !submit.isPending && <p className="mt-2 text-center font-medium">✅ 收到了！</p>}
+          <p className="mt-2 text-center text-xs text-muted">
+            兩種可以分開寫、分開送；只改一種的話，另一種會保留上次送出的內容。
+          </p>
+          {justSent.length > 0 && !submit.isPending && (
+            <p className="mt-2 text-center font-medium">✅ 收到{kindLabels(justSent)}了！</p>
+          )}
+          <ErrorText>
+            {invalid.length > 0 && `${kindLabels(invalid)}超過 ${DESCR_MAX} 個字了`}
+          </ErrorText>
           <ErrorText>{submit.isError && errorMessage(submit.error)}</ErrorText>
-          {closed && <ErrorText>描述已經截止，不能再修改了</ErrorText>}
+          {!open(tab) && <ErrorText>{KIND_LABEL[tab]}描述已經截止，不能再修改了</ErrorText>}
         </form>
 
         <Divider />
 
         <div className="text-sm">
           <p className="font-medium">我上次提交的內容</p>
-          <p className="mt-1 break-words rounded-xl bg-ink/5 px-3 py-2">
-            {lastGift ?? <span className="text-muted">（這支手機上還沒有紀錄）</span>}
-          </p>
+          <dl className="mt-1 space-y-1">
+            {KINDS.map((k) => (
+              <div key={k} className="rounded-xl bg-ink/5 px-3 py-2">
+                <dt className="text-xs text-muted">{KIND_LABEL[k]}</dt>
+                <dd className="break-words">
+                  {last[k] ?? <span className="text-muted">（這支手機上還沒有紀錄）</span>}
+                </dd>
+              </div>
+            ))}
+          </dl>
           <p className="mt-1 text-xs text-muted">
             只存在這支手機上，伺服器不會回傳你的描述。清除瀏覽器資料或換手機後消失是正常的 ——
             要改直接重新送出就會覆蓋。
@@ -105,19 +154,17 @@ function GiftForm({ personId }: { personId: string }) {
 
       {status.data && (
         <Card>
-          <Pending
+          <KindPending
             progress={status.data.gifts}
+            kinds={collecting}
             label="已交禮物描述"
-            allDone={
-              phase === 'collecting'
-                ? '大家都填完了，等管理員開放排序（現在還可以改描述）'
-                : '大家都填完了'
-            }
+            verb="填"
+            allDone="大家都填完了，等管理員開放排序（現在還可以改描述）"
           />
         </Card>
       )}
 
-      <PhaseNudge upTo="collecting" />
+      <PhaseNudge page="/gift" />
     </div>
   )
 }

@@ -1,10 +1,12 @@
 import { allocate, type AllocationResult, type AllocatorInput } from '../allocator/index.js'
 import { RANK_DEPTH } from '../config/roster.js'
+import type { Kind } from '../shared/api.js'
 import { listPrefs, parseRanking, type GiftRow } from './db.js'
 import { ApiError } from './env.js'
 
 /**
- * 從 D1 組出演算法輸入。
+ * 從 D1 組出某一種禮物的演算法輸入。兩種禮物是兩場獨立的分配，
+ * `gifts` 與志願序都只取同一種。
  *
  * `persons` 取自 **gifts 表的 owner**，不是 ROSTER —— 報名後沒來的人會被從
  * gifts 表刪掉（docs/SPEC.md §9），用 owner 當名單就自動處理掉他，
@@ -12,6 +14,7 @@ import { ApiError } from './env.js'
  */
 export async function buildAllocatorInput(
   db: D1Database,
+  kind: Kind,
   gifts: readonly GiftRow[],
   seed: string,
 ): Promise<AllocatorInput> {
@@ -26,7 +29,7 @@ export async function buildAllocatorInput(
 
   const personSet = new Set(persons)
   const rankings: Record<string, string[]> = {}
-  for (const row of await listPrefs(db)) {
+  for (const row of await listPrefs(db, kind)) {
     // 只有還在名單上的人的志願序算數
     if (personSet.has(row.person_id)) rankings[row.person_id] = parseRanking(row.ranking)
   }

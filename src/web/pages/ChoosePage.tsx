@@ -1,5 +1,5 @@
 import { Navigate, useNavigate } from 'react-router'
-import { errorMessage, routeForPhase, useBootstrap, useStatus } from '../api.js'
+import { errorMessage, routeFor, useBootstrap, useStatus } from '../api.js'
 import { useIdentity } from '../identity.js'
 import { Art, Card, ErrorText, Loading } from '../ui.js'
 
@@ -14,12 +14,12 @@ export function ChoosePage() {
   const status = useStatus()
   const navigate = useNavigate()
 
-  const phase = status.data?.phase ?? bootstrap.data?.phase
-  if (personId !== null && phase) return <Navigate to={routeForPhase(phase)} replace />
+  const phases = status.data?.phases ?? bootstrap.data?.phases
+  if (personId !== null && phases) return <Navigate to={routeFor(phases)} replace />
 
   const choose = (id: string) => {
     setPerson(id)
-    if (phase) navigate(routeForPhase(phase))
+    if (phases) navigate(routeFor(phases))
   }
 
   return (

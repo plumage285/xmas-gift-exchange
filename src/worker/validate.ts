@@ -1,5 +1,5 @@
 import { personName, RANK_DEPTH } from '../config/roster.js'
-import { DESCR_MAX, DESCR_MIN } from '../shared/api.js'
+import { DESCR_MAX, DESCR_MIN, isKind, KINDS, type Kind } from '../shared/api.js'
 import { ApiError } from './env.js'
 
 export { DESCR_MAX, DESCR_MIN } from '../shared/api.js'
@@ -61,4 +61,28 @@ export function requireRanking(value: unknown, knownGiftIds: ReadonlySet<string>
     ranking.push(item)
   }
   return ranking
+}
+
+export function requireKind(value: unknown): Kind {
+  if (!isKind(value)) {
+    throw new ApiError(400, `kind 必須是 ${KINDS.join(' 或 ')}（收到 ${String(value)}）`)
+  }
+  return value
+}
+
+/**
+ * `{ normal?: X, flea?: X }` 形式的欄位：至少要有一種，其餘 key 一律拒絕。
+ * 只給一種代表「只更新這一種」—— 沒給的那種保持原樣，不會被清掉。
+ */
+export function requireKindMap(value: unknown, field: string): Partial<Record<Kind, unknown>> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new ApiError(400, `${field} 必須是 { normal?, flea? } 物件`)
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+  for (const [k] of entries) {
+    if (!isKind(k)) throw new ApiError(400, `${field} 只能有 ${KINDS.join('、')}（收到 ${k}）`)
+  }
+  const present = entries.filter(([, v]) => v !== undefined)
+  if (present.length === 0) throw new ApiError(400, `${field} 至少要有一種`)
+  return Object.fromEntries(present) as Partial<Record<Kind, unknown>>
 }

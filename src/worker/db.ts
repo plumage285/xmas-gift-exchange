@@ -1,90 +1,123 @@
+import { KINDS, type Kind, type Phases } from '../shared/api.js'
 import { ApiError } from './env.js'
 import { isPhase, type Phase } from './phase.js'
 
 export type GiftRow = {
   gift_id: string
   owner_id: string
+  kind: Kind
   descr: string
   updated_at: number
 }
 
 export type PrefRow = {
   person_id: string
+  kind: Kind
   ranking: string
   updated_at: number
 }
 
-export type StateKey = 'phase' | 'seed_commit' | 'seed' | 'result'
+/** state 的每個 key 都分兩種禮物各一份（docs/SPEC.md §1.3） */
+export type StateKey = `${'phase' | 'seed_commit' | 'seed' | 'result'}:${Kind}`
 
 export async function readStateValue(db: D1Database, k: StateKey): Promise<string | null> {
   const row = await db.prepare('SELECT v FROM state WHERE k = ?').bind(k).first<{ v: string }>()
   return row?.v ?? null
 }
 
-export async function readPhase(db: D1Database): Promise<Phase> {
-  const v = await readStateValue(db, 'phase')
+export async function readPhase(db: D1Database, kind: Kind): Promise<Phase> {
+  const v = await readStateValue(db, `phase:${kind}`)
   if (!isPhase(v)) {
     // migration 會種入 'collecting'；讀不到代表資料庫沒套 migration
-    throw new ApiError(500, `資料庫的 phase 欄位異常：${String(v)}`)
+    throw new ApiError(500, `資料庫的 phase:${kind} 欄位異常：${String(v)}`)
   }
   return v
 }
 
-export async function listGifts(db: D1Database): Promise<GiftRow[]> {
-  const { results } = await db
-    .prepare('SELECT gift_id, owner_id, descr, updated_at FROM gifts ORDER BY gift_id')
-    .all<GiftRow>()
-  return results
+export async function readPhases(db: D1Database): Promise<Phases> {
+  const [normal, flea] = await Promise.all(KINDS.map((k) => readPhase(db, k)))
+  return { normal: normal as Phase, flea: flea as Phase }
 }
 
-export async function listPrefs(db: D1Database): Promise<PrefRow[]> {
-  const { results } = await db
-    .prepare('SELECT person_id, ranking, updated_at FROM prefs ORDER BY person_id')
-    .all<PrefRow>()
-  return results
+export async function readSeedCommits(db: D1Database): Promise<Record<Kind, string | null>> {
+  const [normal, flea] = await Promise.all(
+    KINDS.map((k) => readStateValue(db, `seed_commit:${k}`)),
+  )
+  return { normal: normal ?? null, flea: flea ?? null }
+}
+
+/** 不給 kind 就回傳兩種的全部禮物 */
+export async function listGifts(db: D1Database, kind?: Kind): Promise<GiftRow[]> {
+  const sql = 'SELECT gift_id, owner_id, kind, descr, updated_at FROM gifts'
+  const stmt =
+    kind === undefined
+      ? db.prepare(`${sql} ORDER BY gift_id`)
+      : db.prepare(`${sql} WHERE kind = ? ORDER BY gift_id`).bind(kind)
+  return (await stmt.all<GiftRow>()).results
+}
+
+export async function listPrefs(db: D1Database, kind?: Kind): Promise<PrefRow[]> {
+  const sql = 'SELECT person_id, kind, ranking, updated_at FROM prefs'
+  const stmt =
+    kind === undefined
+      ? db.prepare(`${sql} ORDER BY person_id`)
+      : db.prepare(`${sql} WHERE kind = ? ORDER BY person_id`).bind(kind)
+  return (await stmt.all<PrefRow>()).results
 }
 
 /**
- * 依 owner_id upsert。`gift_id` 只在第一次 insert 時產生，覆寫描述不會換 id ——
+ * 依 (owner_id, kind) upsert。`gift_id` 只在第一次 insert 時產生，覆寫描述不會換 id ——
  * 換 id 沒有安全好處，但會讓已填的志願序指向不存在的禮物。
+ *
+ * 回傳 statement 而不直接執行：一次送出兩種描述時，呼叫端要把它們放進同一個 batch。
  */
-export async function upsertGift(
+export function upsertGiftStmt(
   db: D1Database,
-  args: { personId: string; descr: string; giftId: string; now: number },
-): Promise<void> {
-  await db
+  args: { personId: string; kind: Kind; descr: string; giftId: string; now: number },
+): D1PreparedStatement {
+  return db
     .prepare(
-      `INSERT INTO gifts (gift_id, owner_id, descr, updated_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(owner_id) DO UPDATE SET descr = excluded.descr, updated_at = excluded.updated_at`,
+      `INSERT INTO gifts (gift_id, owner_id, kind, descr, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(owner_id, kind) DO UPDATE SET descr = excluded.descr, updated_at = excluded.updated_at`,
     )
-    .bind(args.giftId, args.personId, args.descr, args.now)
-    .run()
+    .bind(args.giftId, args.personId, args.kind, args.descr, args.now)
 }
 
-export async function upsertPrefs(
+export function upsertPrefsStmt(
   db: D1Database,
-  args: { personId: string; ranking: readonly string[]; now: number },
-): Promise<void> {
-  await db
+  args: { personId: string; kind: Kind; ranking: readonly string[]; now: number },
+): D1PreparedStatement {
+  return db
     .prepare(
-      `INSERT INTO prefs (person_id, ranking, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(person_id) DO UPDATE SET ranking = excluded.ranking, updated_at = excluded.updated_at`,
+      `INSERT INTO prefs (person_id, kind, ranking, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(person_id, kind) DO UPDATE SET ranking = excluded.ranking, updated_at = excluded.updated_at`,
     )
-    .bind(args.personId, JSON.stringify(args.ranking), args.now)
-    .run()
+    .bind(args.personId, args.kind, JSON.stringify(args.ranking), args.now)
+}
+
+/** 條件式階段轉換的 statement：只有當下 phase 仍是 `from` 才會改（meta.changes = 1） */
+export function advancePhaseStmt(
+  db: D1Database,
+  kind: Kind,
+  from: Phase,
+  to: Phase,
+): D1PreparedStatement {
+  return db.prepare(`UPDATE state SET v = ? WHERE k = ? AND v = ?`).bind(to, `phase:${kind}`, from)
 }
 
 /**
  * 條件式階段轉換。回傳 false 代表當下的 phase 已不是 `from`
  * （有人搶先推進，或呼叫端讀到的是舊值）—— 呼叫端應回 409 而非覆寫。
  */
-export async function advancePhase(db: D1Database, from: Phase, to: Phase): Promise<boolean> {
-  const res = await db
-    .prepare(`UPDATE state SET v = ? WHERE k = 'phase' AND v = ?`)
-    .bind(to, from)
-    .run()
+export async function advancePhase(
+  db: D1Database,
+  kind: Kind,
+  from: Phase,
+  to: Phase,
+): Promise<boolean> {
+  const res = await advancePhaseStmt(db, kind, from, to).run()
   return (res.meta.changes ?? 0) > 0
 }
 
@@ -98,11 +131,18 @@ export async function insertStateIfAbsent(
   k: StateKey,
   v: string,
 ): Promise<boolean> {
-  const res = await db
+  const res = await insertStateIfAbsentStmt(db, k, v).run()
+  return (res.meta.changes ?? 0) > 0
+}
+
+export function insertStateIfAbsentStmt(
+  db: D1Database,
+  k: StateKey,
+  v: string,
+): D1PreparedStatement {
+  return db
     .prepare(`INSERT INTO state (k, v) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM state WHERE k = ?)`)
     .bind(k, v, k)
-    .run()
-  return (res.meta.changes ?? 0) > 0
 }
 
 /** 解析 prefs.ranking。資料庫裡的值理論上一定合法，壞掉時當成「沒排」而不是整場崩掉 */

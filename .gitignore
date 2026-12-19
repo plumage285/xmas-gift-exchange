@@ -8,3 +8,6 @@ coverage/
 
 # `wrangler types` 產生，跑 npm run types 即可重建
 worker-configuration.d.ts
+
+# 線上資料庫備份（含所有人的禮物描述，不進版控）
+backups/
