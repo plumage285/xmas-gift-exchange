@@ -58,8 +58,9 @@ function RankForm({ personId }: { personId: string }) {
     normal: readDraft(personId, 'normal'),
     flea: readDraft(personId, 'flea'),
   }))
-  const [picked, setPicked] = useState<Kind>('normal')
-  const tab = joins(picked) ? picked : (KINDS.find(joins) ?? picked)
+  const [picked, setPicked] = useState<Kind | null>(null)
+  // 沒手動選過分頁時，預設開第一個還能排的，不要停在已截止的那一種
+  const tab = picked !== null && joins(picked) ? picked : (openKinds[0] ?? KINDS.find(joins) ?? 'normal')
   // 看過的分頁。送出時若有還能排、卻從沒打開過的那種，先提醒一下（可能只是忘了）
   const [viewed, setViewed] = useState<ReadonlySet<Kind>>(() => new Set<Kind>(['normal']))
   const [confirming, setConfirming] = useState<Kind[] | null>(null)
@@ -109,9 +110,13 @@ function RankForm({ personId }: { personId: string }) {
 
   if (phases && rankingKinds.length === 0 && kindsIn(phases, 'collecting').length > 0) {
     return (
-      <Card className="mt-4">
-        <p>還在收禮物描述，等管理員開放排序後才能挑。</p>
-      </Card>
+      <>
+        <Card className="mt-4">
+          <p>還在收禮物描述，等管理員開放排序後才能挑。</p>
+          <p className="mt-1 text-sm text-muted">如果之前排過，重新開放後要再排一次。</p>
+        </Card>
+        <PhaseNudge page="/rank" />
+      </>
     )
   }
 

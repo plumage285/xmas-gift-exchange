@@ -115,7 +115,7 @@ collecting ──→ ranking ──→ drawing ──→ revealed
  填禮物描述     排志願序      計算中      公布結果
 ```
 
-單向不可回退，`revealed` 後完全鎖死。階段檢查一律在伺服器端執行。
+唯一能往回的是 `ranking → collecting`（管理員按 `POST /api/admin/reopen`，抽選前才行），其餘單向；`revealed` 後完全鎖死。階段檢查一律在伺服器端執行。
 
 | 階段 | 允許寫入 | 誰推進到下一階段 |
 |---|---|---|
@@ -134,6 +134,11 @@ collecting ──→ ranking ──→ drawing ──→ revealed
 `collecting -> ranking` 的前置是已有 seed（§8）。管理員若沒提早執行 `commit-seed`，
 伺服器會在推進的**同一個 transaction** 內自動補上 —— 少一顆非按不可的按鈕，
 而且 seed 必定產生在「所有志願序都還不存在」的時點，commit–reveal 的性質不受影響。
+
+**退回填描述**（`reopen`）：還在 `ranking` 的種類一起退回，已抽選的不動。描述、seed 與 commit 保留；
+**志願序全部刪除、`gift_id` 全部換新**，避免有人憑原本的排序（或手機裡的舊草稿）對出哪段描述改成了哪段。
+舊草稿的 id 對不上就自動失效；`state` 的 `round:<kind>` 加一，`/api/status` 的 `rounds` 讓前端重抓清單。
+已知取捨：記得舊清單的人仍看得出哪些描述是新的；`/api/status` 的更新時間又能看出誰剛改過，兩者對照可能猜出主人。
 
 ---
 
@@ -207,6 +212,7 @@ header 常駐一顆 `你是 小明 ▾`，點開列出全部名單、勾出目�
 ```jsonc
 {
   "phases": { "normal": "collecting", "flea": "collecting" },
+  "rounds": { "normal": 0, "flea": 0 },   // 被退回填描述的次數（§2）
   "total": 11,
   "gifts": [{ "personId": "p01", "name": "小玉",
               "normal": { "done": true, "updatedAt": 1766... },
@@ -259,6 +265,7 @@ header 常駐一顆 `你是 小明 ▾`，點開列出全部名單、勾出目�
 |---|---|
 | `POST /api/admin/commit-seed` | 提早產生兩種各自的 seed 並公開 `sha256(seed)`。僅 `collecting`，只能執行一次（第二次回 409）。**選用** —— 不呼叫的話 `/phase` 會自動補上 |
 | `POST /api/admin/phase` | 兩種一起推進 `collecting -> ranking`。前置：全員兩種描述都填了（否則 409，`missing: { normal, flea }` 列出缺誰）。若還沒有 seed，在同一個 transaction 內一併產生 |
+| `POST /api/admin/reopen` | 還在 `ranking` 的種類一起退回 `collecting`，描述保留、志願序刪除、`gift_id` 換新（§2）。都不在 `ranking` 則 409 |
 | `GET /api/admin/prefs` | 讀取全部志願序（含 `kind`） |
 | `POST /api/admin/draw` | `{ kind }`：該種 `phase -> drawing` 後跑演算法寫入 `result:<kind>`，另一種不受影響。**冪等**：已有結果則回傳既有結果，不重算。回傳的 preview 只有統計，**不含 assignment** |
 | `POST /api/admin/reveal` | `{ kind }`：該種 `phase -> revealed`，公開該種的 seed 與志願序。兩種不限順序 |

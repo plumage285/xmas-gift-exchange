@@ -401,6 +401,7 @@ describe('管理端點授權', () => {
     ['POST', '/api/admin/commit-seed'],
     ['POST', '/api/admin/phase'],
     ['POST', '/api/admin/participation'],
+    ['POST', '/api/admin/reopen'],
     ['GET', '/api/admin/prefs'],
     ['POST', '/api/admin/draw'],
     ['POST', '/api/admin/reveal'],
@@ -519,6 +520,82 @@ describe('POST /api/admin/phase', () => {
     await enterRanking()
     const res = await postJson('/api/admin/phase', { to: 'ranking' }, ADMIN_HEADERS)
     expect(res.status).toBe(409)
+  })
+})
+
+describe('POST /api/admin/reopen', () => {
+  const reopen = () => postJson('/api/admin/reopen', {}, ADMIN_HEADERS)
+  const phases = async () => (await json<StatusResponse>(await api('/api/status'))).phases
+
+  it('兩種一起退回填描述，描述可以再改、志願序不能送', async () => {
+    await enterRanking()
+    expect((await reopen()).status).toBe(200)
+    expect(await phases()).toEqual({ normal: 'collecting', flea: 'collecting' })
+    expect((await postGift(someone, 'normal', '改過的描述')).status).toBe(200)
+    expect((await postPrefs(someone, 'normal', [])).status).toBe(403)
+    expect((await api('/api/gifts?kind=normal')).status).toBe(403)
+  })
+
+  it('退回後志願序全部刪除、禮物編號全換、描述保留、seed commit 不變', async () => {
+    await enterRanking()
+    const commits = async () =>
+      (await json<BootstrapResponse>(await api('/api/bootstrap'))).seedCommits
+    const before = await commits()
+    const oldGifts = await listGifts('flea')
+    const oldIds = oldGifts.map((g) => g.giftId)
+    const ranker = ROSTER[2]!.id
+    await postPrefs(ranker, 'flea', oldIds.slice(0, 3))
+    await postPrefs(ranker, 'normal', [])
+
+    await reopen()
+    const status = await json<StatusResponse>(await api('/api/status'))
+    expect(status.prefs.some((p) => p.normal.done || p.flea.done)).toBe(false)
+    expect(status.gifts.every((p) => p.normal.done && p.flea.done)).toBe(true)
+    expect(status.rounds).toEqual({ normal: 1, flea: 1 })
+    await postGift(ROSTER[0]!.id, 'flea', '改過的描述')
+    expect((await postJson('/api/admin/phase', { to: 'ranking' }, ADMIN_HEADERS)).status).toBe(200)
+
+    const gifts = await listGifts('flea')
+    expect(gifts).toHaveLength(N)
+    expect(new Set(gifts.map((g) => g.giftId)).size).toBe(N)
+    for (const g of gifts) {
+      expect(g.giftId).toMatch(/^[0-9a-f]{12}$/)
+      expect(oldIds).not.toContain(g.giftId)
+    }
+    const expected = ROSTER.map((_, i) => (i === 0 ? '改過的描述' : descrFor(i, 'flea')))
+    expect(gifts.map((g) => g.descr).sort()).toEqual(expected.sort())
+    expect(await commits()).toEqual(before)
+    // 手機上的舊草稿送不進來
+    expect((await postPrefs(ranker, 'flea', oldIds.slice(0, 1))).status).toBe(400)
+
+    // 新的一輪可以正常排序、抽選
+    const target = gifts.find((g) => g.descr === '改過的描述')!.giftId
+    await postPrefs(ranker, 'flea', [target])
+    await draw('flea')
+    await reveal('flea')
+    const result = await json<PublicResult>(await api('/api/result?kind=flea'))
+    expect(result.assignment.find((a) => a.receiverId === ranker)!.giftId).toBe(target)
+  })
+
+  it('已抽選的那種不受影響，只退回還在排序的', async () => {
+    await enterRanking()
+    await postPrefs(someone, 'normal', [])
+    await draw('normal')
+    expect((await reopen()).status).toBe(200)
+    expect(await phases()).toEqual({ normal: 'drawing', flea: 'collecting' })
+    const status = await json<StatusResponse>(await api('/api/status'))
+    expect(status.prefs.find((p) => p.personId === someone)!.normal.done).toBe(true)
+    expect(status.rounds).toEqual({ normal: 0, flea: 1 })
+    expect((await postJson('/api/admin/phase', { to: 'ranking' }, ADMIN_HEADERS)).status).toBe(200)
+    expect(await phases()).toEqual({ normal: 'drawing', flea: 'ranking' })
+  })
+
+  it('沒有任何一種在排序時回 409', async () => {
+    expect((await reopen()).status).toBe(409)
+    await enterRanking()
+    await draw('normal')
+    await draw('flea')
+    expect((await reopen()).status).toBe(409)
   })
 })
 

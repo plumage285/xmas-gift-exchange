@@ -15,6 +15,7 @@ import {
   readPhases,
   readSeedCommits,
   readStateValue,
+  reopenStmts,
   setParticipation,
 } from './db.js'
 import { buildAllocatorInput, infeasibleReason, runAllocation } from './draw.js'
@@ -142,7 +143,7 @@ admin.post('/commit-seed', async (c) => {
  * 否則最後一個人送出的瞬間就凍結全部描述，而總會有人突然想改（docs/SPEC.md §2）。
  *
  * 還沒有 seed 的那種在這裡一併產生，整組寫入放在同一個 batch（= transaction）。
- * commit–reveal 的安全性取決於**時點**而非誰按：此刻 prefs 必定還是空的，
+ * commit–reveal 的安全性取決於**時點**而非誰按：第一次開放時 prefs 必定還是空的，
  * 所以自動補產生與管理員提早手動 commit-seed 等價（§8）。
  */
 admin.post('/phase', async (c) => {
@@ -192,6 +193,29 @@ admin.post('/phase', async (c) => {
     throw new ApiError(409, '階段已被其他人變更，請重新整理')
   }
   return c.json({ phases: await readPhases(c.env.DB), seedCommits: await readSeedCommits(c.env.DB) })
+})
+
+/**
+ * 退回填描述：把還在 `ranking` 的種類一起退回 `collecting`（docs/SPEC.md §2）。
+ * 這是唯一能往回的轉換；抽選後結果已定，不能退。
+ *
+ * **志願序全部刪除、gift_id 全部換新**，避免有人憑原本的排序對出哪段描述改成了哪段
+ * （見 reopenStmts）。描述保留；seed 還沒公開、commit 已經給大家看過，所以也不換。
+ */
+admin.post('/reopen', async (c) => {
+  const phases = await readPhases(c.env.DB)
+  const kinds = KINDS.filter((k) => phases[k] === 'ranking')
+  if (kinds.length === 0) {
+    throw new ApiError(409, '只有排序階段（還沒抽選）才能退回填描述')
+  }
+  const groups = kinds.map((k) => reopenStmts(c.env.DB, k))
+  const results = await c.env.DB.batch(groups.flat())
+  // 每組最後一句是階段轉換
+  const size = groups[0]!.length
+  if (kinds.some((_, i) => (results[(i + 1) * size - 1]!.meta.changes ?? 0) === 0)) {
+    throw new ApiError(409, '階段已被其他人變更，請重新整理')
+  }
+  return c.json({ phases: await readPhases(c.env.DB) })
 })
 
 admin.get('/prefs', async (c) => {

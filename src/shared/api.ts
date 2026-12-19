@@ -38,6 +38,8 @@ export type SubmissionProgress = { personId: string; name: string } & Record<Kin
 
 /** `GET /api/status`：全站每 3 秒輪詢的端點 */
 export type StatusResponse = {
+  /** 每種被退回填描述的次數。變了代表禮物編號全換過，禮物清單要重抓 */
+  rounds: Record<Kind, number>
   phases: Phases
   total: number
   gifts: SubmissionProgress[]

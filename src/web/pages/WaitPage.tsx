@@ -24,6 +24,7 @@ export function WaitPage() {
   if (!data) return <Loading />
 
   const ranking = kindsIn(data.phases, 'ranking')
+  const collecting = kindsIn(data.phases, 'collecting')
   const mine = data.prefs.find((p) => p.personId === personId)
   // 沒參加的那一種不用排（§1.4）
   const myRanking = ranking.filter((k) => mine?.[k].participating ?? true)
@@ -35,7 +36,11 @@ export function WaitPage() {
       <div className="py-4 text-center">
         <Art name="elf" className="mx-auto h-44" />
         <h1 className="mt-3 text-2xl font-bold">
-          {ranking.length > 0 ? '等大家排好…' : '抽選中，等管理員公布…'}
+          {collecting.length > 0
+            ? '還在填禮物描述…'
+            : ranking.length > 0
+              ? '等大家排好…'
+              : '抽選中，等管理員公布…'}
         </h1>
         <p className="mt-1 text-sm text-muted">
           {KINDS.map((k) => `${KIND_LABEL[k]}：${PHASE_TEXT[data.phases[k]]}`).join('／')}

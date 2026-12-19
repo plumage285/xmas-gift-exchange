@@ -78,15 +78,17 @@ export type GiftItem = { giftId: string; descr: string; ownerName?: string }
 /**
  * 匿名禮物清單。伺服器每次請求都重新打亂順序，所以**不輪詢**：
  * 每 3 秒洗牌一次，使用者正在挑的清單會跳來跳去。ranking 階段描述已凍結，
- * 只有管理員調整參加名單時內容才會變，所以把名單放進 key，變了才重抓。
+ * 只有管理員調整參加名單、或退回填描述（rounds +1，禮物編號全換）時內容才會變，
+ * 所以把這兩個放進 key，變了才重抓。
  */
 export function useGifts(kind: Kind, enabled: boolean) {
-  const joined = useStatus()
-    .data?.gifts.filter((p) => p[kind].participating)
+  const status = useStatus().data
+  const joined = status?.gifts
+    .filter((p) => p[kind].participating)
     .map((p) => p.personId)
     .join(',')
   return useQuery({
-    queryKey: ['gifts', kind, joined],
+    queryKey: ['gifts', kind, status?.rounds[kind], joined],
     queryFn: () => api<GiftItem[]>(`/api/gifts?kind=${kind}`),
     enabled,
     staleTime: Infinity,

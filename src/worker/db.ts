@@ -174,6 +174,40 @@ export function advancePhaseStmt(
 }
 
 /**
+ * 從 `ranking` 退回 `collecting` 的整組敘述，要放在同一個 batch 執行；最後一句是階段轉換。
+ *
+ * 除了刪志願序，**也換掉全部 gift_id**：id 不變的話，比對前後清單或手機裡的舊草稿，
+ * 就知道哪段描述改成了哪段。換掉之後舊草稿的 id 全部失效，不必靠每支手機自己清。
+ * `round` 讓前端知道清單已經是新的一輪，不能沿用快取。
+ */
+export function reopenStmts(db: D1Database, kind: Kind): D1PreparedStatement[] {
+  const phaseKey = `phase:${kind}`
+  const guard = `EXISTS (SELECT 1 FROM state WHERE k = ?2 AND v = 'ranking')`
+  return [
+    db.prepare(`DELETE FROM prefs WHERE kind = ?1 AND ${guard}`).bind(kind, phaseKey),
+    db
+      .prepare(`UPDATE gifts SET gift_id = lower(hex(randomblob(6))) WHERE kind = ?1 AND ${guard}`)
+      .bind(kind, phaseKey),
+    db
+      .prepare(
+        `INSERT INTO state (k, v) SELECT ?1, '1' WHERE ${guard}
+         ON CONFLICT (k) DO UPDATE SET v = CAST(CAST(v AS INTEGER) + 1 AS TEXT)`,
+      )
+      .bind(`round:${kind}`, phaseKey),
+    advancePhaseStmt(db, kind, 'ranking', 'collecting'),
+  ]
+}
+
+/** 每種被退回過幾次（沒有就是 0） */
+export async function readRounds(db: D1Database): Promise<Record<Kind, number>> {
+  const { results } = await db
+    .prepare(`SELECT k, v FROM state WHERE k IN ('round:normal', 'round:flea')`)
+    .all<{ k: string; v: string }>()
+  const of = (kind: Kind) => Number(results.find((r) => r.k === `round:${kind}`)?.v ?? 0)
+  return { normal: of('normal'), flea: of('flea') }
+}
+
+/**
  * 條件式階段轉換。回傳 false 代表當下的 phase 已不是 `from`
  * （有人搶先推進，或呼叫端讀到的是舊值）—— 呼叫端應回 409 而非覆寫。
  */

@@ -18,6 +18,7 @@ import {
   parseRanking,
   readPhase,
   readPhases,
+  readRounds,
   readSeedCommits,
   readStateValue,
   upsertGiftStmt,
@@ -149,8 +150,9 @@ app.post('/api/prefs', async (c) => {
  * **只回 done 與 updatedAt，絕不含任何描述內容或志願序內容**（docs/SPEC.md §3）。
  */
 app.get('/api/status', async (c) => {
-  const [phases, gifts, prefs, excluded] = await Promise.all([
+  const [phases, rounds, gifts, prefs, excluded] = await Promise.all([
     readPhases(c.env.DB),
+    readRounds(c.env.DB),
     listGifts(c.env.DB),
     listPrefs(c.env.DB),
     listExcluded(c.env.DB),
@@ -175,6 +177,7 @@ app.get('/api/status', async (c) => {
 
   const body: StatusResponse = {
     phases,
+    rounds,
     total: ROSTER.length,
     gifts: progress(gifts.map((g) => ({ person: g.owner_id, kind: g.kind, updatedAt: g.updated_at }))),
     prefs: progress(prefs.map((p) => ({ person: p.person_id, kind: p.kind, updatedAt: p.updated_at }))),

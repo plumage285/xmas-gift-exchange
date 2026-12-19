@@ -13,6 +13,7 @@ import {
   api,
   ApiError,
   errorMessage,
+  kindLabels,
   kindsIn,
   postJson,
   useBootstrap,
@@ -148,13 +149,22 @@ function Console({ secret, onUnauthorized }: { secret: string; onUnauthorized: (
     mutationFn: () => adminPost('/api/admin/phase', { to: 'ranking' }),
     onSettled: refresh,
   })
+  const reopen = useMutation({
+    mutationFn: () => adminPost('/api/admin/reopen'),
+    onSuccess: () => openRanking.reset(),
+    onSettled: refresh,
+  })
 
   const data = status.data
   if (!data) return <Loading />
 
   const { phases } = data
   const collecting = kindsIn(phases, 'collecting')
-  const allGifts = data.gifts.every((p) => KINDS.every((k) => p[k].done || !p[k].participating))
+  const ranking = kindsIn(phases, 'ranking')
+  // 只看還在填描述的種類：另一種可能早就抽完了，那邊缺什麼都不該擋住這一種
+  const allGifts = data.gifts.every((p) =>
+    collecting.every((k) => p[k].done || !p[k].participating),
+  )
   const seedCommits = bootstrap.data?.seedCommits
 
   // /phase 回 409 時附上各種類缺誰
@@ -190,13 +200,27 @@ function Console({ secret, onUnauthorized }: { secret: string; onUnauthorized: (
         />
         <ConfirmButton
           label="開放排序"
-          confirmText="正常版和跳蚤版的描述都會凍結，不能再改。確定開放排序？"
+          confirmText={`${kindLabels(collecting)}的描述會凍結，不能再改。確定開放排序？`}
           lit={allGifts}
           disabled={collecting.length === 0 || !allGifts}
           pending={openRanking.isPending}
           onConfirm={() => openRanking.mutate()}
         />
         {collecting.length === 0 && <Done>已開放</Done>}
+        {ranking.length > 0 && (
+          <>
+            <ConfirmButton
+              label={`退回填禮物描述（${kindLabels(ranking)}）`}
+              confirmText={`${kindLabels(ranking)}所有人的志願序都會刪除，重新開放後要再排一次。描述會保留，大家可以再修改。確定退回？`}
+              lit={false}
+              disabled={false}
+              pending={reopen.isPending}
+              onConfirm={() => reopen.mutate()}
+            />
+            <p className="text-sm text-muted">還沒抽選才能退回，抽選後就不行了。</p>
+          </>
+        )}
+        <ErrorText>{reopen.isError && errorMessage(reopen.error)}</ErrorText>
         <ErrorText>
           {openRanking.isError &&
             (missing
